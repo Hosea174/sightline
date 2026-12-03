@@ -16,6 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
+BROWSERS = ["chrome", "edge", "brave", "firefox"]
+
+
 def atomic_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
@@ -110,7 +113,7 @@ def main():
     parser.add_argument("--collection", action="append", default=[], metavar="NAME=CATEGORY=URL",
                         help="Repeat for each selected saved collection URL")
     parser.add_argument("--state", type=Path, default=Path("instagram-sync-state.json"))
-    parser.add_argument("--browser", choices=["brave", "chrome", "edge", "firefox"], help="Use the existing browser session; omit to use gallery-dl configuration")
+    parser.add_argument("--browser", choices=["auto", "brave", "chrome", "edge", "firefox"], help="Use the existing browser session (auto tries each installed browser); omit to use gallery-dl configuration")
     parser.add_argument("--retries", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--self-test", action="store_true")
@@ -150,7 +153,16 @@ def main():
         status = {"url": collection["url"], "category": collection["category"],
                   "checked_at": datetime.now(timezone.utc).isoformat()}
         known = {key.rsplit(":", 1)[0] for key, post in state["posts"].items() if post.get("collection_url") == collection["url"]}
-        found, error = scan(collection["url"], args.retries, args.timeout, args.browser, known)
+        if args.browser == "auto":
+            # Try the browser that worked last time first, then the others.
+            order = [state.get("browser")] + [b for b in BROWSERS if b != state.get("browser")]
+            for candidate in [b for b in order if b]:
+                found, error = scan(collection["url"], args.retries, args.timeout, candidate, known)
+                if not error:
+                    state["browser"] = candidate
+                    break
+        else:
+            found, error = scan(collection["url"], args.retries, args.timeout, args.browser, known)
         if error:
             status.update(status="incomplete", error=error)
         else:

@@ -48,17 +48,6 @@ jobs:
             ### Install on Windows
             1. Download **`Sightline___VERSION___x64-setup.exe`** below and run it.
             2. If Windows SmartScreen appears, click **More info** -> **Run anyway** (expected for unsigned side-project builds).
-            3. Inside Sightline, click the puzzle icon (**Browser extension & tools**) in the top bar to load the bundled browser extension once and connect the native capture bridge.
+            3. Inside Sightline, click the settings icon in the top bar and follow **Setup settings** to add the Chrome extension. It ships inside the app and updates with it.
           releaseDraft: false
           prerelease: false
-
-      - name: Upload bundled browser extension archive
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = (Get-Content -Raw package.json | ConvertFrom-Json).version
-          $tag = "v$version"
-          Compress-Archive -Path src-tauri/resources/extension/* -DestinationPath Sightline-Extension.zip -Force
-          gh release upload $tag Sightline-Extension.zip --clobber

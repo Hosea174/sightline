@@ -5,6 +5,7 @@ import { fixMojibakeDeep } from './mojibake';
 export type DiscoverCatalog<T> = { sites: T[]; imageDir: string };
 
 let cached: Promise<DiscoverCatalog<unknown>> | null = null;
+let lastSyncAttempt = 0;
 
 const isNative = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -30,11 +31,8 @@ async function fetchCatalog(): Promise<DiscoverCatalog<unknown>> {
   if (isNative()) {
     const imageDir = await invoke<string>('discover_images_dir');
     const saved = await invoke<string | null>('load_discover_catalog');
-    if (saved !== null) return { sites: await attachDiscoverPalettes(JSON.parse(saved)), imageDir };
-    const bundled = await fetchBundled();
-    await invoke('initialize_discover_catalog', { data: bundled });
-    const initialized = await invoke<string | null>('load_discover_catalog');
-    return { sites: await attachDiscoverPalettes(JSON.parse(initialized || bundled)), imageDir };
+    if (saved === null) throw new Error('Catalog synchronization failed');
+    return { sites: await attachDiscoverPalettes(JSON.parse(saved)), imageDir };
   }
   return { sites: JSON.parse(await fetchBundled()), imageDir: '' };
 }
@@ -53,6 +51,12 @@ export function loadDiscoverCatalog<T>(): Promise<DiscoverCatalog<T>> {
       () => {
         // Build the small cover copies in the background so later visits never decode full-size captures.
         if (isNative()) void invoke('warm_discover_thumbs').catch(() => {});
+        if (isNative() && Date.now() - lastSyncAttempt >= 3600000) {
+          lastSyncAttempt = Date.now();
+          void invoke('refresh_discover_catalog').then(invalidateDiscoverCatalog).catch(() => {
+            lastSyncAttempt = Date.now() - 3300000;
+          });
+        }
       },
       () => {
         cached = null;

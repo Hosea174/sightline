@@ -1,0 +1,29 @@
+services:
+  catalog:
+    build:
+      context: /etc/dokploy/operations/sightline/app
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - /etc/dokploy/operations/sightline/admin.env
+    volumes:
+      - /opt/sightline/data:/data
+    networks:
+      - dokploy-network
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.sightline-catalog.rule=Host(`sightline.eclipticcreative.com`)
+      - traefik.http.routers.sightline-catalog.entrypoints=web
+      - traefik.http.routers.sightline-catalog.middlewares=redirect-to-https@file
+      - traefik.http.routers.sightline-catalog-secure.rule=Host(`sightline.eclipticcreative.com`)
+      - traefik.http.routers.sightline-catalog-secure.entrypoints=websecure
+      - traefik.http.routers.sightline-catalog-secure.tls.certresolver=letsencrypt
+      - traefik.http.services.sightline-catalog.loadbalancer.server.port=8080
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+networks:
+  dokploy-network:
+    external: true

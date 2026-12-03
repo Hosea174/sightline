@@ -1,6 +1,6 @@
 [package]
 name = "sightline"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 default-run = "sightline"
 [build-dependencies]
@@ -16,6 +16,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 wuff = "0.2.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"

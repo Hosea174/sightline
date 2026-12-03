@@ -956,8 +956,10 @@ export type DiscoverSiteLike = {
 export const discoverSourceYear = (date: string | null): string | null =>
   date?.match(/^(\d{4})(?:-|$)/)?.[1] || null;
 
+export const isActiveDiscoverSource=(name:string)=>!['Lapa Ninja','Bookmarkify'].includes(name);
+
 export function getDiscoverFilterOptions<T extends DiscoverSiteLike>(available: T[]) {
-  const names = Array.from(new Set(available.flatMap((s) => s.sources.map((x) => x.name)))).sort();
+  const names = Array.from(new Set(available.flatMap((s) => s.sources.map((x) => x.name)))).filter(isActiveDiscoverSource).sort();
   const industryKeys = Object.keys(industryTags);
   const tags = Array.from(new Set(available.flatMap((s) => s.tags)))
     .filter((tag) => !industryKeys.some((industry) => matchesIndustry([tag], industry)))
@@ -987,6 +989,7 @@ export function filterDiscoverSites<T extends DiscoverSiteLike>(
   }
 ): T[] {
   const q = filters.query.toLowerCase().trim();
+  const activeSources=filters.sources.filter(isActiveDiscoverSource);
   return available.filter(
     (s) =>
       (!filters.colors.length ||
@@ -996,7 +999,7 @@ export function filterDiscoverSites<T extends DiscoverSiteLike>(
           );
           return filters.colors.includes(nearest.name);
         })) &&
-      (!filters.sources.length || s.sources.some((x) => filters.sources.includes(x.name))) &&
+      (!activeSources.length || s.sources.some((x) => activeSources.includes(x.name))) &&
       (!filters.tags.length || s.tags.some((x) => filters.tags.includes(x))) &&
       (!filters.industries.length || filters.industries.some((industry) => matchesIndustry(s.tags, industry))) &&
       (!filters.statuses.length || filters.statuses.includes(filters.visited[s.url] ? 'Visited' : 'Unvisited')) &&
@@ -1370,4 +1373,17 @@ export function isPreviewInTrashStorage<
     (genStem !== null && trashedStems.has(genStem)) ||
     (fileStem !== null && trashedStems.has(fileStem))
   );
+}
+
+/** User removals survive catalog URL scheme/www/trailing slash changes. */
+export function discoverUrlKey(value:string):string {
+ try {
+  const url=new URL(value);
+  const query=[...url.searchParams.entries()].filter(([key])=>!key.toLowerCase().startsWith('utm_')&&!['ref','fbclid','gclid','mc_cid','mc_eid'].includes(key.toLowerCase())).sort(([a,av],[b,bv])=>a.localeCompare(b)||av.localeCompare(bv));
+  return JSON.stringify([url.hostname.toLowerCase().replace(/^www\./,''),url.pathname.replace(/\/+$/,'')||'/',query]);
+ } catch {return value}
+}
+export function filterRemovedDiscoverSites<T extends {url:string}>(sites:T[],removed:Record<string,boolean>):T[]{
+ const hidden=new Set(Object.keys(removed).filter(url=>removed[url]).map(discoverUrlKey).filter(Boolean));
+ return sites.filter(site=>!removed[site.url]&&!hidden.has(discoverUrlKey(site.url)));
 }

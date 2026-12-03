@@ -27,11 +27,22 @@ class Response:
 
 def fake(request,timeout=0):
  url=request.full_url
+ if url=='https://gsap.com/showcase/':
+  if os.environ.get('FAIL_FEED'):raise OSError('offline')
+  return Response('<script src="/assets/js/runtime~main.test.js"></script><script src="/assets/js/main.test.js"></script>')
+ if url.endswith('runtime~main.test.js'):return Response('42:"route",42:"hash",99:"datahash"')
+ if url.endswith('/main.test.js'):return Response('Promise.all([n.e(42)]).then(n.bind(n,123)),"@site/src/pages/showcase.js"')
+ if url.endswith('route.hash.js'):return Response('()=>s.e(99).then(s.t).then((e=>e.gspages.showcases))')
+ if url.endswith('99.datahash.js'):
+  sites=[{'title':'GSAP '+str(i),'item_url':{'full':u},'image':'https://images.test/g.png','tags':'React'} for i,u in enumerate(['http://www.winner.test/?utm_source=gsap#top','https://gsap-new.test/','http://www.gsap-new.test/?ref=gallery','https://gsap.com/showcase-submission/'])]
+  return Response('JSON.parse('+repr(json.dumps({'gspages':{'showcases':sites}}))+')')
  if 'index.xml' in url:
+  raise AssertionError('Retired Lapa source requested')
+ if 'unused-index.xml' in url:
   if os.environ.get('FAIL_FEED'):raise OSError('offline')
   return Response(feed)
  if 'lapa.ninja/post' in url:return Response('<a href="https://new.test/"><span>Visit Website</span></a>')
- if 'bookmarkify' in url:return Response(listing)
+ if 'bookmarkify' in url:raise AssertionError('Retired Bookmarkify source requested')
  if 'sites_of_the_day' in url:
   if os.environ.get('FAIL_FEED'):raise OSError('offline')
   if 'page=2' in url:return Response(award('existing','https://example.test/'))
@@ -49,6 +60,16 @@ sys.argv=[sys.argv[1],sys.argv[2]]
 runpy.run_path(sys.argv[0],run_name='__main__')
 '''
 class RefreshTest(unittest.TestCase):
+ def test_retired_sources_cannot_return_and_overlap_is_kept(self):
+  import ast
+  tree=ast.parse(SCRIPT.read_text(encoding='utf8'))
+  scope={}
+  exec(compile(ast.Module(body=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='eligible_site'],type_ignores=[]),'policy','exec'),scope)
+  eligible=scope['eligible_site']
+  self.assertFalse(eligible({'sources':[{'name':'Lapa Ninja'},{'name':'Bookmarkify'}]}))
+  self.assertFalse(eligible({'sources':[{'name':'Awwwards','awards':['Honorable Mention']}]}))
+  self.assertTrue(eligible({'sources':[{'name':'Awwwards','awards':['Honorable Mention','Site of the Day']}]}))
+  self.assertTrue(eligible({'sources':[{'name':'Awwwards','awards':['Honorable Mention']},{'name':'GSAP'}]}))
  def test_incremental_merge_and_independent_failure(self):
   with tempfile.TemporaryDirectory() as d:
    path=Path(d)/'sites.json'
@@ -59,19 +80,25 @@ class RefreshTest(unittest.TestCase):
     if fail:env['FAIL_FEED']='1'
     process=subprocess.run([sys.executable,'-c',CHILD,str(SCRIPT),str(path)],capture_output=True,text=True,env=env,check=True)
     return json.loads(process.stdout)
-   first=run();self.assertEqual((first['added'],first['bookmarkMerged']),(1,1))
+   first=run();self.assertEqual((first['gsapAdded'],first['gsapMerged'],first['gsapErrors']),(1,1,0));self.assertEqual((first['added'],first['bookmarkMerged']),(0,0))
    self.assertEqual((first['indexAdded'], first['indexErrors'], first['pixlpinAdded'], first['pixlpinMerged'], first['pixlpinErrors']), (1,0,2,2,0))
    self.assertEqual(first['indexMerged'], 1)
-   second=run();self.assertEqual((second['added'],second['bookmarkMerged']),(0,0))
+   second=run();self.assertEqual((second['gsapAdded'],second['gsapMerged'],second['gsapErrors']),(0,0,0));self.assertEqual((second['added'],second['bookmarkMerged']),(0,0))
    self.assertEqual((second['indexAdded'],second['pixlpinAdded'],second['pixlpinMerged']),(0,0,0))
-   failed=run(True);self.assertTrue(failed['lapaFeedError']);self.assertFalse(failed['bookmarkErrors'])
+   failed=run(True);self.assertEqual(failed['gsapErrors'],1);self.assertFalse(failed['lapaFeedError']);self.assertFalse(failed['bookmarkErrors'])
    self.assertEqual((failed['indexErrors'],failed['pixlpinErrors']),(1,0))
    records=json.loads(path.read_text(encoding='utf8'));self.assertEqual(len(records),5)
    self.assertEqual(sum(row['url']=='https://scroll.test' for row in records),1)
    winner=next(row for row in records if 'winner.test' in row['url'])
-   self.assertEqual([source['name'] for source in winner['sources']],['Awwwards','Pixlpin'])
+   self.assertEqual([source['name'] for source in winner['sources']],['Awwwards','Pixlpin','GSAP'])
    self.assertEqual(winner['sources'][0]['date'],'2026-11-20')
    existing=next(row for row in records if 'example.test' in row['url'])
    self.assertEqual(existing['sources'][0]['awards'],['Honorable Mention','Site of the Day'])
    self.assertEqual(existing['sources'][0]['date'],'2026-11-20')
+   retired_key=json.dumps(['gsap-new.test','/',[]],separators=(',',':'))
+   path.with_name('discover-bundled-keys.json').write_text(json.dumps({'known':[retired_key],'current':[]}))
+   after_retirement=run()
+   self.assertEqual(after_retirement['gsapAdded'],0)
+   self.assertFalse(any('gsap-new.test' in row['url'] for row in json.loads(path.read_text(encoding='utf8'))))
+
 if __name__=='__main__':unittest.main()

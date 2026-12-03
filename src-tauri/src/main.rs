@@ -10,7 +10,8 @@ use std::{
 };
 use tauri::Manager;
 mod bridge_setup;
-mod drive_backup;
+mod data_export;
+mod discover_catalog;
 mod font_install;
 mod media_cache;
 mod runtime_tools;
@@ -86,12 +87,10 @@ fn discover_images_dir(app: tauri::AppHandle) -> Result<String, String> {
 }
 #[tauri::command]
 fn load_discover_catalog(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let _lock = lock_discover(&app)?;
     let path = catalog_path(&app)?;
-    if !path.exists() { return Ok(None); }
-    let data = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let value: serde_json::Value = serde_json::from_str(&data).map_err(|e| format!("Discover catalog is invalid: {e}"))?;
-    if !value.is_array() { return Err("Discover catalog must be an array".into()); }
-    Ok(Some(data))
+    let data = discover_catalog::sync_unlocked(&path)?;
+    Ok(Some(discover_catalog::with_user_sites(&data, &user_sites_path(&path))?))
 }
 #[tauri::command]
 fn load_discover_palettes(app: tauri::AppHandle) -> Result<Option<String>, String> {
@@ -108,29 +107,22 @@ fn load_discover_palettes(app: tauri::AppHandle) -> Result<Option<String>, Strin
 }
 #[tauri::command]
 fn initialize_discover_catalog(app: tauri::AppHandle, data: String) -> Result<(), String> {
-    let path = catalog_path(&app)?;
-    if path.exists() { return Ok(()); }
-    let value: serde_json::Value = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&data).map_err(|e|e.to_string())?;
     if !value.is_array() { return Err("Discover catalog must be an array".into()); }
-    let temp = path.with_file_name(format!("discover-{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
-        file.write_all(data.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
-        match fs::hard_link(&temp, &path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    })();
-    let _ = fs::remove_file(temp);
-    result
+    let _lock = lock_discover(&app)?;
+    discover_catalog::sync_unlocked(&catalog_path(&app)?)?;
+    Ok(())
 }
 fn run_discover_refresh(path: &Path) -> Result<String, String> {
-    if !path.exists() { return Err("Open Discover once before refreshing".into()); }
+    {
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(path.with_extension("lock")).map_err(|e|e.to_string())?;
+        lock.try_lock().map_err(|_| "Discover is updating".to_string())?;
+        discover_catalog::sync_unlocked(path)?;
+    }
     let python = runtime_tools::ensure_python()?;
     let mut cmd = Command::new(python);
     #[cfg(target_os = "windows")] cmd.creation_flags(0x08000000);
-    let output = cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8").args(["-c", include_str!("../../scripts/refresh-discover.py")]).arg(path).env("SIGHTLINE_CSS_COLLECTOR", include_str!("../../scripts/discover-css-awards.py")).output()
+    let output = cmd.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8").args(["-c", include_str!("../../scripts/sync-discover.py")]).arg(path).output()
         .map_err(|e| format!("Could not start Python: {e}"))?;
     if !output.status.success() { return Err(format!("Refresh failed: {}", String::from_utf8_lossy(&output.stderr))); }
     let _ = cache_discover_images(path);
@@ -195,13 +187,13 @@ fn lock_discover(app: &tauri::AppHandle) -> Result<fs::File, String> {
     file.try_lock().map_err(|_| "Discover is updating; try the backup or restore again shortly".to_string())?;
     Ok(file)
 }
+fn user_sites_path(catalog: &Path) -> PathBuf { catalog.with_file_name("discover-user-sites.json") }
+// Websites added by the user live in their own file, so server syncs and app updates never touch them.
 #[tauri::command]
-fn add_discover_site(app: tauri::AppHandle, title: String, url: String, image: String, tags: Vec<String>) -> Result<(), String> {
-    let _lock = lock_discover(&app)?;
-    let path = catalog_path(&app)?;
-    add_discover_site_at(&path, title, url, image, tags)
+fn add_discover_site(app: tauri::AppHandle, title: String, url: String, image: String, tags: Vec<String>) -> Result<String, String> {
+    add_discover_site_at(&catalog_path(&app)?, title, url, image, tags)
 }
-fn add_discover_site_at(path: &Path, title: String, url: String, image: String, tags: Vec<String>) -> Result<(), String> {
+fn add_discover_site_at(catalog: &Path, title: String, url: String, image: String, tags: Vec<String>) -> Result<String, String> {
     let title = title.trim();
     let parsed = url::Url::parse(url.trim()).map_err(|_| "Enter a valid website URL")?;
     if title.is_empty() || !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || !parsed.username().is_empty() || parsed.password().is_some() { return Err("Enter a title and a valid HTTP(S) website URL".into()); }
@@ -210,14 +202,20 @@ fn add_discover_site_at(path: &Path, title: String, url: String, image: String, 
         let parsed_image = url::Url::parse(image).map_err(|_| "Enter a valid image URL")?;
         if !matches!(parsed_image.scheme(), "http" | "https") || parsed_image.host_str().is_none() || !parsed_image.username().is_empty() || parsed_image.password().is_some() { return Err("Enter a valid HTTP(S) image URL".into()); }
     }
-    let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let read_rows = |path: &Path| -> Result<Vec<serde_json::Value>, String> {
+        if !path.exists() { return Ok(Vec::new()); }
+        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    };
+    let user_path = user_sites_path(catalog);
+    let mut rows = read_rows(&user_path)?;
     let normalized = parsed.as_str().trim_end_matches('/');
-    if rows.iter().any(|row| row["url"].as_str().and_then(|u| url::Url::parse(u).ok()).map(|u| u.as_str().trim_end_matches('/') == normalized).unwrap_or(false)) { return Err("This website is already in Discover".into()); }
+    let has = |rows: &[serde_json::Value]| rows.iter().any(|row| row["url"].as_str().and_then(|u| url::Url::parse(u).ok()).map(|u| u.as_str().trim_end_matches('/') == normalized).unwrap_or(false));
+    if has(&rows) || has(&read_rows(catalog)?) { return Err("This website is already in Discover".into()); }
     rows.push(serde_json::json!({"title":title,"url":parsed.as_str(),"image":image,"tags":tags.into_iter().map(|t|t.trim().to_owned()).filter(|t|!t.is_empty()).collect::<Vec<_>>(),"sources":[{"name":"Manual","url":parsed.as_str(),"date":null}]}));
-    let temp = path.with_file_name(format!("discover-{}.tmp", uuid::Uuid::new_v4()));
+    let temp = user_path.with_file_name(format!("discover-{}.tmp", uuid::Uuid::new_v4()));
     fs::write(&temp, serde_json::to_vec(&rows).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
-    if let Err(e)=fs::rename(&temp,path) { let _=fs::remove_file(temp); return Err(e.to_string()); }
-    Ok(())
+    if let Err(e)=fs::rename(&temp,&user_path) { let _=fs::remove_file(temp); return Err(e.to_string()); }
+    Ok(parsed.to_string())
 }
 #[cfg(test)]
 mod discover_add_tests {
@@ -225,23 +223,26 @@ mod discover_add_tests {
     #[test]
     fn adds_once_and_preserves_catalog_on_invalid_input() {
         let path = std::env::temp_dir().join(format!("sightline-discover-test-{}.json", uuid::Uuid::new_v4()));
+        let user_path = user_sites_path(&path);
         fs::write(&path, "[]").unwrap();
         let add = |url: &str| add_discover_site_at(&path, "Example".into(), url.into(), String::new(), vec![" design ".into()]);
         add("https://example.com").unwrap();
-        let saved = fs::read_to_string(&path).unwrap();
+        let saved = fs::read_to_string(&user_path).unwrap();
         assert!(add("https://example.com/").is_err());
         assert!(add("file:///test").is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        assert_eq!(fs::read_to_string(&user_path).unwrap(), saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
         let entries: Vec<serde_json::Value> = serde_json::from_str(&saved).unwrap();
         assert_eq!(entries[0]["tags"][0], "design");
         fs::remove_file(path).unwrap();
+        fs::remove_file(user_path).unwrap();
     }
 }
 #[tauri::command]
-async fn backup_to_drive(app: tauri::AppHandle, folder: String, ui_state: String) -> Result<String, String> {
+async fn export_app_data(app: tauri::AppHandle, destination: String, ui_state: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state: serde_json::Value = serde_json::from_str(&ui_state).map_err(|e| e.to_string())?;
-        if !state.is_object() || ui_state.len()>10_000_000 { return Err("Invalid backup state".into()); }
+        if !state.is_object() || ui_state.len()>10_000_000 { return Err("Invalid export state".into()); }
         let library = library_path(&app)?;
         let index = library.join("library.json");
         if !index.exists() {
@@ -258,12 +259,12 @@ async fn backup_to_drive(app: tauri::AppHandle, folder: String, ui_state: String
         let temp = dir.join(format!("backup-state-{}.json", uuid::Uuid::new_v4()));
         fs::write(&temp, ui_state).map_err(|e| e.to_string())?;
         let result = (|| {
-            let mut sources = vec![drive_backup::BackupSource::new("library", library), drive_backup::BackupSource::new("ui-state.json", &temp)];
-            for name in ["discover-sites.json", "discover-live-colors.json", "discover-restored-colors.json", "instagram-sync-state.json", "instagram-sync-config.json"] {
+            let mut sources = vec![data_export::ExportSource::new("library", library), data_export::ExportSource::new("ui-state.json", &temp)];
+            for name in ["discover-sites.json", "discover-user-sites.json", "discover-live-colors.json", "discover-restored-colors.json", "instagram-sync-state.json", "instagram-sync-config.json"] {
                 let path = dir.join(name);
-                if path.exists() { sources.push(drive_backup::BackupSource::new(name, path)); }
+                if path.exists() { sources.push(data_export::ExportSource::new(name, path)); }
             }
-            drive_backup::create_snapshot(Path::new(&folder), &sources).map(|p| p.to_string_lossy().to_string())
+            data_export::export_zip(Path::new(&destination), &sources).map(|_| destination.clone())
         })();
         let _ = fs::remove_file(temp);
         result
@@ -281,22 +282,22 @@ fn replace_restored_file(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), Str
 #[serde(rename_all="camelCase")]
 struct RestoreResult { library_path: String, ui_state: String }
 #[tauri::command]
-async fn restore_drive_backup(app: tauri::AppHandle, snapshot: String, target: String) -> Result<RestoreResult, String> {
+async fn restore_app_data(app: tauri::AppHandle, zip: String) -> Result<RestoreResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _lib_lock = library_io_lock();
         let _lock = lock_discover(&app)?;
         let instagram_dir=app.path().app_data_dir().map_err(|e|e.to_string())?;
         let _instagram_lock=lock_instagram(&instagram_dir)?;
-        let target = PathBuf::from(target);
-        drive_backup::restore_snapshot(Path::new(&snapshot), &target)?;
+        let target = restore_destination(&app)?;
+        data_export::restore_zip(Path::new(&zip), &target)?;
         let library = target.join("library");
-        let data = fs::read_to_string(library.join("library.json")).map_err(|e| format!("Restored backup has no valid library index: {e}"))?;
+        let data = fs::read_to_string(library.join("library.json")).map_err(|e| format!("Restored export has no valid library index: {e}"))?;
         if !serde_json::from_str::<serde_json::Value>(&data).map_err(|e| e.to_string())?.is_array() { return Err("Restored library index is invalid".into()); }
         let state = fs::read_to_string(target.join("ui-state.json")).map_err(|e| e.to_string())?;
         if !serde_json::from_str::<serde_json::Value>(&state).map_err(|e| e.to_string())?.is_object() { return Err("Restored UI state is invalid".into()); }
         let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let mut restored_palettes = Vec::new();
-        for name in ["discover-sites.json", "discover-live-colors.json", "discover-restored-colors.json", "instagram-sync-state.json", "instagram-sync-config.json"] {
+        for name in ["discover-sites.json", "discover-user-sites.json", "discover-live-colors.json", "discover-restored-colors.json", "instagram-sync-state.json", "instagram-sync-config.json"] {
             let source = target.join(name);
             if !source.exists() { continue; }
             let bytes = fs::read(&source).map_err(|e| e.to_string())?;
@@ -306,9 +307,14 @@ async fn restore_drive_backup(app: tauri::AppHandle, snapshot: String, target: S
                 replace_restored_file(&dir, name, &bytes)?; continue;
             }
             let entries = parsed.as_array().ok_or_else(|| format!("Invalid restored {name}"))?;
+            if name == "discover-user-sites.json" { replace_restored_file(&dir, name, &bytes)?; continue; }
             if name != "discover-sites.json" { restored_palettes.extend(entries.iter().cloned()); continue; }
-            replace_restored_file(&dir, name, &bytes)?;
+            // Discover is shared server data, not user-owned backup data.
+            if !dir.join("discover-server-state.json").exists() {
+                replace_restored_file(&dir, name, &bytes)?;
+            }
         }
+        discover_catalog::sync_unlocked(&dir.join("discover-sites.json"))?;
         // A live batch may be writing its own file; restore into a separate file
         // and let the UI combine them, so neither set of results is lost.
         if !restored_palettes.is_empty() {
@@ -321,12 +327,20 @@ async fn restore_drive_backup(app: tauri::AppHandle, snapshot: String, target: S
 }
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct InstagramCollection { name: String, category: String, url: String }
+/// The browser the last Instagram scan could read a login from; Chrome until a scan has run.
+fn instagram_browser(app: &tauri::AppHandle) -> String {
+    let saved = app.path().app_data_dir().ok()
+        .and_then(|dir| fs::read(dir.join("instagram-sync-state.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|state| state["browser"].as_str().map(str::to_owned));
+    match saved.as_deref() { Some(b @ ("chrome" | "edge" | "brave" | "firefox")) => b.to_string(), _ => "chrome".to_string() }
+}
 fn lock_instagram(dir: &Path) -> Result<fs::File, String> {
     let file=fs::OpenOptions::new().read(true).write(true).create(true).open(dir.join("instagram-sync-state.lock")).map_err(|e|e.to_string())?;
     file.try_lock().map_err(|_| "Instagram sync is already running".to_string())?; Ok(file)
 }
 fn scan_instagram_at(dir: &Path, collections: &[InstagramCollection], save_config: bool) -> Result<serde_json::Value, String> {
-    if collections.is_empty() || collections.len()>2 { return Err("Choose at least one collection".into()); }
+    if collections.is_empty() || collections.len()>20 { return Err("Add between 1 and 20 collections".into()); }
     fs::create_dir_all(dir).map_err(|e|e.to_string())?;
     let path=dir.join("instagram-sync-state.json");
     let python=runtime_tools::ensure_python()?;
@@ -334,9 +348,9 @@ fn scan_instagram_at(dir: &Path, collections: &[InstagramCollection], save_confi
     let mut cmd=Command::new(python);
     #[cfg(target_os="windows")] cmd.creation_flags(0x08000000);
     if let runtime_tools::GalleryDlTool::Binary(ref exe)=gdl{cmd.env("SIGHTLINE_GALLERY_DL",exe);}
-    cmd.args(["-c",include_str!("../../scripts/sightline-instagram-sync.py"),"--state"]).arg(&path).args(["--browser","brave","--retries","0"]);
+    cmd.args(["-c",include_str!("../../scripts/sightline-instagram-sync.py"),"--state"]).arg(&path).args(["--browser","auto","--retries","0"]);
     for collection in collections {
-        if ![("post-ideas","Post Ideas"),("web-design","Web design")].contains(&(collection.name.as_str(),collection.category.as_str())) {return Err("Invalid collection mapping".into());}
+        if collection.name.is_empty() || collection.name.len()>40 || !collection.name.bytes().all(|b| b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') || collection.category.trim().is_empty() || collection.category.len()>60 || collection.category.contains(|c:char| c=='='||c.is_control()) {return Err("Invalid collection mapping".into());}
         let url=url::Url::parse(&collection.url).map_err(|_| "Invalid Instagram collection URL")?;
         if url.scheme()!="https" || url.host_str()!=Some("www.instagram.com") || !url.username().is_empty() || url.password().is_some() || !url.path().contains("/saved/") {return Err("Use an Instagram saved collection URL".into());}
         cmd.arg("--collection").arg(format!("{}={}={}",collection.name,collection.category,url));
@@ -427,6 +441,27 @@ fn set_library_impl(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
 fn set_library(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let _lock = library_io_lock();
     set_library_impl(&app, &path)
+}
+/// First run: use a "Sightline" folder inside Documents instead of asking the user to pick one.
+/// The user can still change it later. An existing choice is never replaced.
+#[tauri::command]
+fn use_default_library(app: tauri::AppHandle) -> Result<String, String> {
+    let _lock = library_io_lock();
+    if let Ok(existing) = library_path(&app) { return Ok(existing.to_string_lossy().to_string()); }
+    let documents = app.path().document_dir().map_err(|e| e.to_string())?;
+    let path = documents.join("Sightline").to_string_lossy().to_string();
+    set_library_impl(&app, &path)?;
+    Ok(path)
+}
+/// A new folder in Documents for a restored export, so the current library is never overwritten.
+fn restore_destination(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let documents = app.path().document_dir().map_err(|e| e.to_string())?;
+    for n in 1..1000 {
+        let name = if n == 1 { "Sightline restored".to_string() } else { format!("Sightline restored {n}") };
+        let candidate = documents.join(name);
+        if !candidate.exists() { return Ok(candidate); }
+    }
+    Err("Too many restored folders in Documents".into())
 }
 fn sanitize_folder_name(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -1032,7 +1067,7 @@ async fn download_post_media(app: tauri::AppHandle, source_url: String, use_brav
             };
             #[cfg(target_os = "windows")] cmd.creation_flags(0x08000000);
             cmd.args(["--range", "1-20", "--destination"]).arg(&temp);
-            if use_brave.unwrap_or(false) && host=="instagram.com" { cmd.args(["--cookies-from-browser", "brave/instagram.com"]); }
+            if use_brave.unwrap_or(false) && host=="instagram.com" { cmd.args(["--cookies-from-browser", &format!("{}/instagram.com", instagram_browser(&app))]); }
             let output = cmd.arg("--").arg(url.as_str()).output().map_err(|e| format!("Could not run gallery-dl: {e}"))?;
             if !output.status.success() { return Err(if host=="instagram.com" {"Could not download Instagram media. Check your sign-in and gallery-dl setup; the link remains saved.".to_string()} else {format!("Could not download media: {}", String::from_utf8_lossy(&output.stderr).chars().take(400).collect::<String>())}); }
             fn collect(dir:&Path, out:&mut Vec<PathBuf>) -> Result<(),String> { for entry in fs::read_dir(dir).map_err(|e|e.to_string())? { let entry=entry.map_err(|e|e.to_string())?;let path=entry.path();if entry.file_type().map_err(|e|e.to_string())?.is_dir(){collect(&path,out)?}else if ["jpg","jpeg","png","webp","gif","mp4","webm","mov"].contains(&path.extension().and_then(|v|v.to_str()).unwrap_or("").to_lowercase().as_str()){out.push(path)} } Ok(()) }
@@ -2266,10 +2301,10 @@ fn main() {
             let stamp = dir.join("discover-scheduled-success.txt");
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             let last = fs::read_to_string(&stamp).ok().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-            if now.saturating_sub(last) >= 86400 {
+            if now.saturating_sub(last) >= 3600 || !dir.join("discover-server-state.json").exists() {
                 let result = run_discover_refresh(&dir.join("discover-sites.json"));
                 if let Ok(ref output) = result {
-                    if serde_json::from_str::<serde_json::Value>(output).map(|v| !v["possibleGap"].as_bool().unwrap_or(true) && !v["lapaFeedError"].as_bool().unwrap_or(true) && v["bookmarkErrors"].as_u64().unwrap_or(1)==0 && v["indexErrors"].as_u64().unwrap_or(1)==0 && v["pixlpinErrors"].as_u64().unwrap_or(1)==0 && v["cssErrors"].as_u64().unwrap_or(1)==0).unwrap_or(false) {
+                    if serde_json::from_str::<serde_json::Value>(output).map(|v| v["centralized"] == true).unwrap_or(false) {
                         let _ = fs::write(&stamp, now.to_string());
                     }
                 }
@@ -2308,7 +2343,7 @@ fn main() {
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let _ = bridge_setup::sync_bundled_extension(&handle);
-                let _ = bridge_setup::refresh_existing_bridge_manifest();
+                let _ = bridge_setup::ensure_bridge_registered();
             });
             Ok(())
         })
@@ -2328,8 +2363,9 @@ fn main() {
             scan_instagram_collections,
             load_instagram_queue,
             acknowledge_instagram_posts,
-            backup_to_drive,
-            restore_drive_backup,
+            export_app_data,
+            restore_app_data,
+            use_default_library,
             get_library,
             fetch_favicon,
             set_library,
@@ -2371,7 +2407,8 @@ fn main() {
             runtime_tools::ensure_runtime_tools,
             bridge_setup::get_extension_setup_status,
             bridge_setup::open_extension_folder,
-            bridge_setup::connect_browser_extension
+            bridge_setup::connect_browser_extension,
+            bridge_setup::disconnect_browser_extension
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Sightline");

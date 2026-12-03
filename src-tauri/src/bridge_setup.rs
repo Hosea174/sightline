@@ -1,4 +1,7 @@
-//! Manages the bundled Chrome/Brave extension folder, native messaging host manifest, and browser registry entries.
+//! Manages the bundled Chrome extension folder, native messaging host manifest, and browser registry entries.
+
+/// Fixed by the `key` field in `extension/manifest.json`, so every install gets the same ID.
+pub const EXTENSION_ID: &str = "fhkjmamemincnmffopofpeopigckonkg";
 
 use std::{
     collections::BTreeSet,
@@ -24,6 +27,7 @@ pub struct DetectedExtension {
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionSetupStatus {
     pub connected: bool,
+    pub installed: bool,
     pub registered_ids: Vec<String>,
     pub detected: Vec<DetectedExtension>,
     pub extension_dir: String,
@@ -33,20 +37,6 @@ pub struct ExtensionSetupStatus {
 
 pub fn valid_extension_id(raw: &str) -> bool {
     raw.len() == 32 && raw.bytes().all(|b| (b'a'..=b'p').contains(&b))
-}
-
-pub fn normalize_extension_id(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let candidate = trimmed
-        .strip_prefix("chrome-extension://")
-        .unwrap_or(trimmed)
-        .trim_end_matches('/');
-    let lower = candidate.to_ascii_lowercase();
-    if valid_extension_id(&lower) {
-        Ok(lower)
-    } else {
-        Err("Enter the 32-character Extension ID from chrome://extensions or brave://extensions.".into())
-    }
 }
 
 pub fn sightline_local_dir() -> Result<PathBuf, String> {
@@ -62,6 +52,10 @@ pub fn managed_extension_dir() -> Result<PathBuf, String> {
 
 pub fn native_host_manifest_path() -> Result<PathBuf, String> {
     Ok(sightline_local_dir()?.join("native-host.json"))
+}
+
+fn disconnect_flag_path() -> Result<PathBuf, String> {
+    Ok(sightline_local_dir()?.join("extension-disconnected"))
 }
 
 pub fn find_bridge_exe() -> Option<PathBuf> {
@@ -252,21 +246,37 @@ fn register_native_messaging_keys(_manifest_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn refresh_existing_bridge_manifest() -> Result<(), String> {
-    let manifest_path = native_host_manifest_path()?;
-    if !manifest_path.is_file() {
+/// Registers the bridge for the bundled extension. Keeps IDs from older installs working.
+/// Does nothing after the user disconnected, until they connect again.
+pub fn ensure_bridge_registered() -> Result<(), String> {
+    if disconnect_flag_path()?.exists() {
         return Ok(());
     }
     let Some(bridge_exe) = find_bridge_exe() else {
         return Ok(());
     };
-    let ids = read_registered_ids_from(&manifest_path);
-    if ids.is_empty() {
-        return Ok(());
-    }
+    let manifest_path = native_host_manifest_path()?;
+    let mut ids: BTreeSet<String> = read_registered_ids_from(&manifest_path).into_iter().collect();
+    ids.insert(EXTENSION_ID.to_string());
+    let ids: Vec<String> = ids.into_iter().collect();
     write_manifest_atomic(&manifest_path, &bridge_exe, &ids)?;
     register_native_messaging_keys(&manifest_path)
 }
+
+#[cfg(target_os = "windows")]
+fn unregister_native_messaging_keys() {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    for subkey in [
+        r"Software\Google\Chrome\NativeMessagingHosts\com.sightline.capture",
+        r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.sightline.capture",
+        r"Software\Microsoft\Edge\NativeMessagingHosts\com.sightline.capture",
+    ] {
+        let _ = hkcu.delete_subkey_all(subkey);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unregister_native_messaging_keys() {}
 
 pub fn scan_preferences_json(
     raw: &str,
@@ -358,8 +368,10 @@ fn build_status(app: Option<&tauri::AppHandle>) -> Result<ExtensionSetupStatus, 
     let bridge = find_bridge_exe();
     let detected = detect_browser_extensions(&registered_ids);
     let connected = bridge.is_some() && manifest_path.is_file() && !registered_ids.is_empty();
+    let installed = detected.iter().any(|d| d.registered);
     Ok(ExtensionSetupStatus {
         connected,
+        installed,
         registered_ids,
         detected,
         extension_dir: ext_dir.to_string_lossy().into_owned(),
@@ -396,20 +408,28 @@ pub async fn open_extension_folder(app: tauri::AppHandle) -> Result<String, Stri
 }
 
 #[tauri::command]
-pub async fn connect_browser_extension(
-    app: tauri::AppHandle,
-    extension_id: String,
-) -> Result<ExtensionSetupStatus, String> {
+pub async fn connect_browser_extension(app: tauri::AppHandle) -> Result<ExtensionSetupStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let id = normalize_extension_id(&extension_id)?;
-        let bridge_exe = find_bridge_exe()
+        find_bridge_exe()
             .ok_or("Sightline native bridge executable was not found in this installation.")?;
-        let manifest_path = native_host_manifest_path()?;
-        let mut ids: BTreeSet<String> = read_registered_ids_from(&manifest_path).into_iter().collect();
-        ids.insert(id);
-        let merged: Vec<String> = ids.into_iter().collect();
-        write_manifest_atomic(&manifest_path, &bridge_exe, &merged)?;
-        register_native_messaging_keys(&manifest_path)?;
+        let _ = fs::remove_file(disconnect_flag_path()?);
+        ensure_bridge_registered()?;
+        build_status(Some(&app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn disconnect_browser_extension(app: tauri::AppHandle) -> Result<ExtensionSetupStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let flag = disconnect_flag_path()?;
+        if let Some(parent) = flag.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&flag, b"").map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(native_host_manifest_path()?);
+        unregister_native_messaging_keys();
         build_status(Some(&app))
     })
     .await
@@ -421,15 +441,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_and_normalizes_extension_ids() {
-        let valid = "abcdefghijklmnopabcdefghijklmnop";
-        assert!(valid_extension_id(valid));
-        assert_eq!(
-            normalize_extension_id("  chrome-extension://ABCDEFGHIJKLMNOPABCDEFGHIJKLMNOP/ ").unwrap(),
-            valid
-        );
-        assert!(normalize_extension_id("too-short").is_err());
-        assert!(normalize_extension_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_err());
+    fn bundled_extension_pins_its_id_with_a_key() {
+        let raw = include_str!("../../extension/manifest.json");
+        let manifest = serde_json::from_str::<Value>(raw).unwrap();
+        assert!(manifest["key"].as_str().is_some_and(|k| k.len() > 300));
+        assert!(valid_extension_id(EXTENSION_ID));
     }
 
     #[test]

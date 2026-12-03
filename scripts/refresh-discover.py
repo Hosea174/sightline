@@ -1,12 +1,6 @@
-"""Incrementally merge public design listings into a Discover catalog.
-
-The RSS feed is finite. If every entry is new, report that the older gap may
-need a separate backfill; never treat the feed as a complete archive.
-"""
-import atexit, html, json, os, re, subprocess, sys, tempfile, urllib.request, urllib.parse
-import xml.etree.ElementTree as ET
+"""Refresh curated Discover sources, preserving overlap and release retirements."""
+import ast, atexit, html, json, os, re, subprocess, sys, tempfile, urllib.request, urllib.parse
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 path=Path(sys.argv[1])
@@ -33,6 +27,26 @@ def key(url):
         return (host,p.path.rstrip('/') or '/',query) if host and p.scheme in ('https','http') else None
     except ValueError:return None
 
+def eligible_site(row):
+    for source in row.get('sources', []):
+        name = source.get('name')
+        if name in {'FWA', 'CSS Design Awards', 'GSAP', 'Pixlpin', 'Manual'}:
+            return True
+        if name == 'Awwwards' and any(award.lower() in {
+                'site of the day', 'site of the month', 'site of the year', 'developer award'
+        } for award in source.get('awards', [])):
+            return True
+    return False
+
+
+state_path = path.with_name('discover-bundled-keys.json')
+state = json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {}
+retired = set(state.get('known', [])) - set(state.get('current', []))
+
+def retired_url(url):
+    return json.dumps(key(url), separators=(',', ':'), ensure_ascii=False) in retired
+
+
 def get(url, timeout=20, revalidate=False, extra_headers=None):
     headers = {'User-Agent': 'Sightline/1.0 personal visual research'}
     if revalidate:
@@ -42,12 +56,12 @@ def get(url, timeout=20, revalidate=False, extra_headers=None):
     req=urllib.request.Request(url,headers=headers)
     with urllib.request.urlopen(req,timeout=timeout) as r:return r.read(5_000_000).decode('utf8','replace')
 
-known_sources={source.get('url','').rstrip('/') for row in rows for source in row.get('sources',[]) if source.get('name')=='Lapa Ninja'}
 by_url={key(row.get('url','')):row for row in rows if key(row.get('url',''))}
 
 def merge_listing_site(url, title, image, source, source_rows):
     """Keep the saved destination and attach each source page only once."""
     destination = key(url)
+    if retired_url(url): return 'known'
     source_url = source['url'].rstrip('/')
     row = source_rows.get(source_url) or by_url.get(destination)
     if row is None:
@@ -106,6 +120,39 @@ def pixlpin_tiles(base):
                 return
             raise
 
+def gsap_sites():
+    # Scroll/Load More reveals slices of this bundled archive. Resolve current
+    # asset hashes on every refresh so newly published showcases are included.
+    base = 'https://gsap.com'
+    page = get(base + '/showcase/', revalidate=True)
+    assets = re.findall(r'<script[^>]+src="([^"]+)"', page)
+    runtime_url = next(url for url in assets if '/runtime~main.' in url)
+    main_url = next(url for url in assets if '/main.' in url)
+    runtime = get(urllib.parse.urljoin(base, runtime_url))
+    main = get(urllib.parse.urljoin(base, main_url))
+    def chunk(number):
+        hashes = re.findall(r'(?<![\w])' + number + r':"([^"/]+)"', runtime)
+        if not hashes:
+            raise ValueError('GSAP asset mapping missing')
+        name = hashes[0] if len(hashes) > 1 else number
+        return get(base + '/assets/js/' + name + '.' + hashes[-1] + '.js')
+    route = re.search(r'Promise\.all\(\[([^]]*)\]\)\.then\([^]]*?"@site/src/pages/showcase.js"', main)
+    if not route:
+        raise ValueError('GSAP showcase module missing')
+    module = chunk(re.findall(r'\.e\((\d+)\)', route[1])[-1])
+    archive = re.search(r'\(\)=>\w+\.e\((\d+)\).*?gspages\.showcases', module)
+    if not archive:
+        raise ValueError('GSAP showcase archive missing')
+    data = chunk(archive[1])
+    literal = re.search(r"JSON\.parse\(('(?:[^'\\]|\\.)*')\)", data)
+    if not literal:
+        raise ValueError('GSAP showcase data missing')
+    sites = json.loads(ast.literal_eval(literal[1]).encode('utf-16', 'surrogatepass').decode('utf-16'))['gspages']['showcases']
+    if not sites:
+        raise ValueError('GSAP showcase archive empty')
+    return sites
+
+
 def awwwards_cards(page):
     # Each preview link begins a card with its own outbound visit link and award date.
     cards = re.split(r'<a\s+aria-label="([^"]+)"\s+class="figure-rollover__link"\s+href="/sites/([\w-]+)"', page)
@@ -117,34 +164,7 @@ def awwwards_cards(page):
 
 added=merged=skipped=errors=0
 feed_error=False
-try:
-    root=ET.fromstring(get('https://www.lapa.ninja/index.xml'));items=root.findall('./channel/item')
-    if not items:raise ValueError('Lapa feed returned no items')
-except Exception as e:
-    items=[];feed_error=True;errors+=1
-    print('Lapa feed:',str(e),file=sys.stderr)
-for item in items:
-    link=(item.findtext('link') or '').rstrip('/')
-    if not link or link in known_sources:skipped+=1;continue
-    try:
-        page=get(link)
-        destination=re.search(r'<a\s+[^>]*href="(https?[^" ]+)"[^>]*>\s*<span>Visit Website</span>',page,re.S)
-        if not destination:raise ValueError('website link missing')
-        url=html.unescape(destination.group(1)); k=key(url)
-        if not k:raise ValueError('invalid website link')
-        description=item.findtext('description') or ''
-        match=re.search(r'<img[^>]+src="([^"]+)',description)
-        image=html.unescape(match.group(1)) if match else ''
-        date=parsedate_to_datetime(item.findtext('pubDate')).date().isoformat()
-        source={'name':'Lapa Ninja','url':link+'/', 'date':date}
-        if k in by_url:
-            by_url[k].setdefault('sources',[]).append(source);merged+=1
-            if not by_url[k].get('image'):by_url[k]['image']=image
-        elif image:
-            row={'title':item.findtext('title') or 'Untitled','url':url,'image':image,'tags':[],'sources':[source]};rows.append(row);by_url[k]=row;added+=1
-        else:raise ValueError('preview image missing')
-    except Exception as e:
-        errors+=1;print('Skipped',link,str(e),file=sys.stderr)
+items=[] # Lapa Ninja is no longer a discovery source.
 # The unofficial SOTD index is conditionally fetched. Its source timestamp
 # can lag the live awards, so report staleness and only add newer verified URLs.
 index_state_path=path.with_name('discover-awwwards-state.json')
@@ -268,38 +288,31 @@ except Exception as e:
     pixlpin_errors += 1
     print('Pixlpin:', str(e), file=sys.stderr)
 
-# Bookmarkify publishes a reverse chronological card listing. Only continue
-# past the first page if it has no overlap with our saved destinations.
-bookmark_added=bookmark_merged=bookmark_errors=0
+gsap_added = gsap_merged = gsap_errors = 0
 try:
-    for page_number in range(1, 11):
-        listing='https://www.bookmarkify.io/inspiration'+(f'?e4246f2c_page={page_number}' if page_number>1 else '')
-        page=get(listing)
-        cards=re.findall(r'<a\s+href="(https?[^" ]+)"[^>]*>((?:(?!</a>).)*?<div class="text-inspiration">(.*?)</div>(?:(?!</a>).)*)</a>',page,re.S)
-        if not cards:raise ValueError('no website cards found')
-        overlap=0
-        for raw_url,body,raw_title in cards:
-            url=html.unescape(raw_url);k=key(url)
-            if not k:continue
-            img=re.search(r'<img[^>]+src="([^"]+)',body)
-            image=html.unescape(img.group(1)) if img else ''
-            source={'name':'Bookmarkify','url':'https://www.bookmarkify.io/inspiration','date':None}
-            if k in by_url:
-                overlap+=1
-                row=by_url[k]
-                if not any(x.get('name')=='Bookmarkify' for x in row.get('sources',[])):
-                    row.setdefault('sources',[]).append(source);bookmark_merged+=1
-                if not row.get('image') and image:row['image']=image
-            elif image:
-                title=html.unescape(re.sub('<[^>]*>','',raw_title)).strip()
-                row={'title':title or 'Untitled','url':url,'image':image,'tags':[],'sources':[source]}
-                rows.append(row);by_url[k]=row;bookmark_added+=1
-        if overlap or 'e4246f2c_page=' + str(page_number+1) not in page:break
-    else:
-        print('Bookmarkify: stopped after 10 pages without overlap',file=sys.stderr)
-        bookmark_errors+=1
+    for site in gsap_sites():
+        url = (site.get('item_url') or {}).get('full') or ''
+        image = site.get('image') or ''
+        destination = key(url)
+        if not destination or retired_url(url) or not key(image) or destination[0] in {'gsap.com', 't.co', 'bit.ly', 'x.com', 'twitter.com'}:
+            continue
+        source = {'name': 'GSAP', 'url': 'https://gsap.com/showcase/', 'date': None}
+        row = by_url.get(destination)
+        if row is None:
+            row = {'title': site.get('title') or 'Untitled', 'url': url, 'image': image,
+                   'tags': [], 'sources': [source]}
+            rows.append(row); by_url[destination] = row; gsap_added += 1
+        elif not any(entry.get('name') == 'GSAP' and entry.get('url', '').rstrip('/') == source['url'].rstrip('/') for entry in row.get('sources', [])):
+            row.setdefault('sources', []).append(source); gsap_merged += 1
+        if not row.get('image'):
+            row['image'] = image
+        tags = ['GSAP', 'Animation'] + [tag.strip() for tag in (site.get('tags') or '').split(',') if tag.strip()]
+        row['tags'] = list(dict.fromkeys(row.get('tags', []) + tags))
 except Exception as e:
-    bookmark_errors+=1;print('Bookmarkify:',str(e),file=sys.stderr)
+    gsap_errors += 1
+    print('GSAP:', str(e), file=sys.stderr)
+
+bookmark_added=bookmark_merged=bookmark_errors=0 # Retired source.
 
 # CSS Design Awards requires browser rendering on this source. The collector
 # stops at the latest known source URL and reports an incomplete scan explicitly.
@@ -314,7 +327,7 @@ if collector:
         except (ValueError,OSError):candidates=[]
         for row in candidates:
             k=key(row.get('url',''))
-            if not k or not row.get('image') or not isinstance(row.get('sources'),list):continue
+            if not k or retired_url(row['url']) or not row.get('image') or not isinstance(row.get('sources'),list):continue
             if k in by_url:
                 current=by_url[k]
                 for source in row['sources']:
@@ -330,7 +343,8 @@ if collector:
         try:os.unlink(css_file)
         except OSError:pass
 
-rows = rows[original_count:] + rows[:original_count]
+rows = [row for row in rows[original_count:] + rows[:original_count]
+        if eligible_site(row) and not retired_url(row.get('url', ''))]
 fd,temp=tempfile.mkstemp(dir=path.parent,prefix='discover-sites.',suffix='.tmp')
 try:
     with os.fdopen(fd,'w',encoding='utf8') as out:json.dump(rows,out,ensure_ascii=False,separators=(',',':'));out.flush();os.fsync(out.fileno())
@@ -344,4 +358,4 @@ if pending_index_state is not None:
         os.replace(state_temp,index_state_path)
     finally:
         if os.path.exists(state_temp):os.unlink(state_temp)
-print(json.dumps({'pixlpinAdded':pixlpin_added,'pixlpinMerged':pixlpin_merged,'pixlpinErrors':pixlpin_errors,'cssAdded':css_added,'cssMerged':css_merged,'cssErrors':css_errors,'cssStatus':css_status,'indexAdded':index_added,'indexMerged':index_merged,'indexErrors':index_errors,'indexStale':index_stale,'added':added,'merged':merged,'known':skipped,'feedCount':len(items),'possibleGap':bool(items) and skipped==0,'lapaFeedError':feed_error,'errors':errors,'bookmarkAdded':bookmark_added,'bookmarkMerged':bookmark_merged,'bookmarkErrors':bookmark_errors}))
+print(json.dumps({'gsapAdded':gsap_added,'gsapMerged':gsap_merged,'gsapErrors':gsap_errors,'pixlpinAdded':pixlpin_added,'pixlpinMerged':pixlpin_merged,'pixlpinErrors':pixlpin_errors,'cssAdded':css_added,'cssMerged':css_merged,'cssErrors':css_errors,'cssStatus':css_status,'indexAdded':index_added,'indexMerged':index_merged,'indexErrors':index_errors,'indexStale':index_stale,'added':added,'merged':merged,'known':skipped,'feedCount':len(items),'possibleGap':bool(items) and skipped==0,'lapaFeedError':feed_error,'errors':errors,'bookmarkAdded':bookmark_added,'bookmarkMerged':bookmark_merged,'bookmarkErrors':bookmark_errors}))

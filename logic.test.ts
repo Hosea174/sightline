@@ -733,3 +733,18 @@ test('tag autocomplete and discover search match hyphenated tags when hyphens ar
   });
   expect(filtered.map(s=>s.title)).toEqual(['Storefront']);
 });
+import {filterRemovedDiscoverSites} from './src/logic';
+test('user Discover removals survive release URL changes without hiding distinct query pages',()=>{
+ const rows=[{url:'https://site.test/?utm_source=release'},{url:'https://site.test/?page=2'},{url:'https://new.test/'}];
+ expect(filterRemovedDiscoverSites(rows,{'http://www.site.test':true})).toEqual(rows.slice(1));
+ expect(filterRemovedDiscoverSites(rows,{'http://www.site.test':false})).toEqual(rows);
+});
+
+import {getDiscoverFilterOptions} from './src/logic';
+test('retired discovery sources stay out of filters and stale saved selections do not restrict results',()=>{
+ const rows=[{title:'Winner',url:'https://winner.test',tags:[],sources:[{name:'Lapa Ninja',url:'https://lapa.test',date:null},{name:'GSAP',url:'https://gsap.com/showcase/',date:null}]},{title:'Award',url:'https://award.test',tags:[],sources:[{name:'Bookmarkify',url:'https://bookmark.test',date:null},{name:'Awwwards',url:'https://awwwards.com/sites/award',date:null}]}];
+ expect(getDiscoverFilterOptions(rows).names).toEqual(['Awwwards','GSAP']);
+ const filters={query:'',colors:[],years:[],sources:['Lapa Ninja','Bookmarkify'],industries:[],tags:[],statuses:[],visited:{},paletteSwatches:[]};
+ expect(filterDiscoverSites(rows,filters)).toEqual(rows);
+ expect(filterDiscoverSites(rows,{...filters,sources:['Lapa Ninja','GSAP']})).toEqual([rows[0]]);
+});

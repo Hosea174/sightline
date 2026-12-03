@@ -1,16 +1,46 @@
-﻿import json,urllib.parse
+"""Merge the full GSAP showcase seed into a catalog without duplicate cards."""
+import json, os, sys, tempfile, urllib.parse
 from pathlib import Path
-p=Path('public/study-sites.json');sites=json.loads(p.read_text(encoding='utf8'))
-def key(u):
- x=urllib.parse.urlsplit(u);return (x.hostname.lower().removeprefix('www.'),x.path.rstrip('/') or '/')
-idx={key(s['url']):s for s in sites}
-for title,url,date,source in [
- ('Khanh Nguyen Portfolio','https://khanhnguyen.design/','2026-09-21','https://bsky.app/profile/gsap-greensock.bsky.social/post/3mvzb27ry2c25'),
- ('HOLM','https://byholm.co/','2026-11-06','https://gsap.com/showcase/'),
- ('Deriva','https://derivamusic.com/welcome','2026-11-05','https://gsap.com/showcase/'),
- ('Relevo & Vinco','https://relevovinco.com/','2026-11-04','https://gsap.com/showcase/'),
- ('Overworld Audio','https://overworldaudio.com/','2026-11-03','https://gsap.com/showcase/')]:
- meta={'name':'GSAP','url':source,'date':date,'awards':['Site of the Day']};k=key(url)
- if k in idx:idx[k]['sources'].append(meta)
- else:sites.append({'title':title,'url':url,'image':'','tags':['Animation','GSAP'],'sources':[meta]})
-p.write_text(json.dumps(sites,ensure_ascii=False,separators=(',',':')),encoding='utf8')
+
+
+def key(url):
+    parsed = urllib.parse.urlsplit(url)
+    query = tuple(sorted((k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+                         if not (k.lower().startswith('utm_') or k.lower() in ('ref', 'fbclid', 'gclid', 'mc_cid', 'mc_eid'))))
+    return ((parsed.hostname or '').lower().removeprefix('www.'), parsed.path.rstrip('/') or '/', query)
+
+
+path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('public/study-sites.json')
+# Share the refresh lock so a running refresh cannot overwrite this import.
+lock = open(path.with_suffix('.lock'), 'a+b')
+lock.seek(0); lock.write(b'0'); lock.flush(); lock.seek(0)
+if os.name == 'nt':
+    import msvcrt
+    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+rows = json.loads(path.read_text(encoding='utf8'))
+known = {key(row['url']):row for row in rows}
+merged = 0
+new = []
+for row in json.loads(Path('scripts/gsap-showcase-seed.json').read_text(encoding='utf8')):
+    destination = key(row['url'])
+    if destination in known:
+        current = known[destination]
+        for source in row['sources']:
+            if not any(s.get('name') == source['name'] and s.get('url', '').rstrip('/') == source['url'].rstrip('/') for s in current.get('sources', [])):
+                current.setdefault('sources', []).append(source); merged += 1
+        current['tags'] = list(dict.fromkeys(current.get('tags', []) + row.get('tags', [])))
+        continue
+    known[destination] = row
+    new.append(row)
+fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='gsap-', suffix='.tmp')
+try:
+    with os.fdopen(fd, 'w', encoding='utf8') as output:
+        json.dump(new + rows, output, ensure_ascii=False, separators=(',', ':'))
+        output.flush(); os.fsync(output.fileno())
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary): os.unlink(temporary)
+print(json.dumps({'catalog': str(path), 'added': len(new), 'credited': merged, 'total': len(rows) + len(new)}))

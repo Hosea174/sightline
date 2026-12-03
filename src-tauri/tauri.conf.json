@@ -1,6 +1,6 @@
 {
   "productName": "Sightline",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "com.sightline.app",
   "build": {
     "beforeDevCommand": "bun run dev",
