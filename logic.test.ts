@@ -735,8 +735,8 @@ test('tag autocomplete and discover search match hyphenated tags when hyphens ar
 });
 import {filterRemovedDiscoverSites} from './src/logic';
 test('user Discover removals survive release URL changes without hiding distinct query pages',()=>{
- const rows=[{url:'https://site.test/?utm_source=release'},{url:'https://site.test/?page=2'},{url:'https://new.test/'}];
- expect(filterRemovedDiscoverSites(rows,{'http://www.site.test':true})).toEqual(rows.slice(1));
+ const rows=[{url:'https://site.test/?utm_source=release'},{url:'https://site.test/?ref=lapaninja&awwwards=true&jury&a'},{url:'https://www.youtube.com/watch?v=abc&t=12s'},{url:'https://site.test/?page=2'},{url:'https://new.test/'}];
+ expect(filterRemovedDiscoverSites(rows,{'http://www.site.test':true,'https://youtube.com/watch?v=abc':true})).toEqual(rows.slice(3));
  expect(filterRemovedDiscoverSites(rows,{'http://www.site.test':false})).toEqual(rows);
 });
 

@@ -7,6 +7,13 @@ Production API: `https://sightline.eclipticcreative.com`.
   previews and refresh status live in `/opt/sightline/data`.
 - The server refreshes sources hourly, then caches preview images. Source errors
   are recorded in `refresh-status.json`; a failed source never empties the catalog.
+- New sites are industry-tagged on the VPS with Groq, using the same deduplicated
+  `AI_API_KEY` / `AI_API_KEY_N` pool and sticky-key rotation as the CRM bridge.
+  Rate-limited keys cool down according to Groq headers; pending sites retry on
+  subsequent refreshes. Keys never enter desktop builds. Cooldowns and the queue
+  persist across restarts in `industry-state.json`; see `industry-status.json`.
+  Existing rows are not bulk reclassified. Metadata-only classifications may be
+  null when evidence is insufficient. Tags use the app's existing industry taxonomy.
 - Only the server scrapes sources. Clients POST their known row hashes to
   `/v1/sync`, receive changed rows and the authoritative ordered ID list, and
   atomically replace their local catalog. Missing IDs are removals, not merges.
@@ -33,7 +40,7 @@ The desktop "Add website" command saves to the user's own file, not to this cata
 
 Upload `server/`, the three discovery scripts (`refresh-discover.py`,
 `discover-css-awards.py`, `cache-discover-images.py`), `sync-discover.py`, and
-`public/study-sites.json` to `/etc/dokploy/operations/sightline/app`, then redeploy **Catalog**
+`public/study-sites.json` and `src/logic.ts` to `/etc/dokploy/operations/sightline/app`, then redeploy **Catalog**
 in Dokploy. Use `server/compose.yml` as the raw Compose definition.
 The bundled JSON seeds an empty server volume only; it never overwrites
 production curation during redeployment.
@@ -42,4 +49,4 @@ There is deliberately no unauthenticated write or client-triggered scrape.
 Keep the admin token private. Preview files are retained when a listing is
 removed so existing references and saved material are not broken.
 
-Tests: `python test-discover-sync.py`.
+Tests: `python test-discover-sync.py` and `python test-discover-industries.py`.

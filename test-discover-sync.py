@@ -94,6 +94,30 @@ class SyncTests(unittest.TestCase):
                     server.replace_catalog([kept, kept])
                 self.assertEqual(json.loads(path.read_text()), [kept])
 
+    def test_replace_catalog_preserves_local_image_when_tracking_query_is_cleaned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            path = data / 'discover-sites.json'
+            old_row = {
+                'url': 'https://two26.studio/?ref=lapaninja',
+                'title': 'Two26 Studio',
+                'image': 'local:abc123.jpg',
+                'imageUrl': 'https://images.test/two26.jpg',
+                'sources': [{'name': 'Awwwards'}],
+            }
+            path.write_text(json.dumps([old_row]))
+            cleaned_row = {
+                'url': 'https://two26.studio/',
+                'title': 'Two26 Studio',
+                'image': server.PUBLIC + '/images/abc123.jpg',
+                'sources': [{'name': 'Awwwards'}],
+            }
+            with patch.object(server, 'DATA', data), patch.object(server, 'CATALOG', path):
+                server.replace_catalog([cleaned_row])
+                saved = json.loads(path.read_text())
+                self.assertEqual(saved[0]['image'], 'local:abc123.jpg')
+                self.assertEqual(saved[0]['imageUrl'], 'https://images.test/two26.jpg')
+
 
 if __name__ == '__main__':
     unittest.main()

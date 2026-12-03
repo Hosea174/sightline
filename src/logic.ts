@@ -1375,12 +1375,23 @@ export function isPreviewInTrashStorage<
   );
 }
 
+const TRACKING_QUERY_PARAMS=new Set([
+ 'ref','ref_src','ref_url','referer','referrer','via','source','src',
+ 'fbclid','gclid','dclid','msclkid','yclid','mc_cid','mc_eid',
+ 'si','srsltid','igshid','_hsenc','_hsmi','trk',
+ 'awwwards','cssda','fwa','jury','lapa','lapaninja','godly','pixlpin','gsap','enter',
+]);
+function isTrackingQueryParam(key:string,value:string,host:string):boolean {
+ const k=key.toLowerCase();
+ return k.startsWith('utm_')||TRACKING_QUERY_PARAMS.has(k)||(value===''&&(k.length<=1||k==='r'))||((host==='youtube.com'||host==='youtu.be')&&k==='t');
+}
 /** User removals survive catalog URL scheme/www/trailing slash changes. */
 export function discoverUrlKey(value:string):string {
  try {
   const url=new URL(value);
-  const query=[...url.searchParams.entries()].filter(([key])=>!key.toLowerCase().startsWith('utm_')&&!['ref','fbclid','gclid','mc_cid','mc_eid'].includes(key.toLowerCase())).sort(([a,av],[b,bv])=>a.localeCompare(b)||av.localeCompare(bv));
-  return JSON.stringify([url.hostname.toLowerCase().replace(/^www\./,''),url.pathname.replace(/\/+$/,'')||'/',query]);
+  const host=url.hostname.toLowerCase().replace(/^www\./,'');
+  const query=[...url.searchParams.entries()].filter(([key,val])=>!isTrackingQueryParam(key,val,host)).sort(([a,av],[b,bv])=>a.localeCompare(b)||av.localeCompare(bv));
+  return JSON.stringify([host,url.pathname.replace(/\/+$/,'')||'/',query]);
  } catch {return value}
 }
 export function filterRemovedDiscoverSites<T extends {url:string}>(sites:T[],removed:Record<string,boolean>):T[]{

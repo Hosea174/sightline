@@ -4,6 +4,8 @@ WORKDIR /app
 COPY scripts/ scripts/
 COPY public/study-sites.json public/study-sites.json
 COPY server/catalog.py server/catalog.py
+COPY server/industries.py server/industries.py
+COPY src/logic.ts src/logic.ts
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8080
 CMD ["python", "server/catalog.py"]

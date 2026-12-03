@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qsl
 
 ROOT = Path(__file__).resolve().parents[1]
+tag_catalog = runpy.run_path(str(ROOT / 'server/industries.py'))['tag_catalog']
 helpers = runpy.run_path(str(ROOT / 'scripts/sync-discover.py'))
 digest, write_json = helpers['digest'], helpers['write_json']
 DATA = Path(os.environ.get('CATALOG_DATA', '/data'))
@@ -42,11 +43,30 @@ def delta(rows, known):
             'rows': {identity: row for identity, row in entries.items() if known.get(identity) != digest(row)}}
 
 
+TRACKING_PARAMS = {
+    'ref', 'ref_src', 'ref_url', 'referer', 'referrer', 'via', 'source', 'src',
+    'fbclid', 'gclid', 'dclid', 'msclkid', 'yclid', 'mc_cid', 'mc_eid',
+    'si', 'srsltid', 'igshid', '_hsenc', '_hsmi', 'trk',
+    'awwwards', 'cssda', 'fwa', 'jury', 'lapa', 'lapaninja', 'godly', 'pixlpin', 'gsap', 'enter',
+}
+
+
+def is_tracking_param(host, key, value):
+    k = key.lower()
+    return (
+        k.startswith('utm_')
+        or k in TRACKING_PARAMS
+        or (value == '' and (len(k) <= 1 or k == 'r'))
+        or (host in {'youtube.com', 'youtu.be'} and k == 't')
+    )
+
+
 def source_key(url):
     u = urlsplit(url)
+    host = (u.hostname or '').lower().removeprefix('www.')
     query = sorted([k, v] for k, v in parse_qsl(u.query, keep_blank_values=True)
-                   if not k.lower().startswith('utm_') and k.lower() not in {'ref', 'fbclid', 'gclid', 'mc_cid', 'mc_eid'})
-    return json.dumps([(u.hostname or '').lower().removeprefix('www.'), u.path.rstrip('/') or '/', query],
+                   if not is_tracking_param(host, k, v))
+    return json.dumps([host, u.path.rstrip('/') or '/', query],
                       separators=(',', ':'), ensure_ascii=False)
 
 
@@ -55,6 +75,7 @@ def replace_catalog(rows):
         raise ValueError('Catalog must be a nonempty array')
     previous = read_rows()
     previous_by_url = {r['url']: r for r in previous}
+    previous_by_key = {source_key(r['url']): r for r in previous}
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get('url'), str) or not isinstance(row.get('title'), str):
@@ -71,7 +92,7 @@ def replace_catalog(rows):
         if key in seen:
             raise ValueError('Duplicate website')
         seen.add(key)
-        old = previous_by_url.get(row['url'], {})
+        old = previous_by_url.get(row['url']) or previous_by_key.get(key) or {}
         old_image = old.get('image', '')
         if old_image.startswith('local:') and image == PUBLIC + '/images/' + old_image[6:]:
             row['image'] = old_image
@@ -144,6 +165,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(413, {'error': 'Invalid request size'})
             rows = json.loads(self.rfile.read(length))
             with MUTATION:
+                tag_catalog(CATALOG, write_json, initialize=True)
                 replace_catalog(rows)
             self.send_json(200, {'total': len(rows)})
         except (ValueError, KeyError, TypeError) as error:
@@ -154,11 +176,13 @@ def refresh_loop():
     while True:
         try:
             with MUTATION:
+                tag_catalog(CATALOG, write_json, initialize=True)
                 env = {**os.environ, 'SIGHTLINE_CSS_COLLECTOR': (ROOT / 'scripts/discover-css-awards.py').read_text()}
                 result = subprocess.run([sys.executable, str(ROOT / 'scripts/refresh-discover.py'), str(CATALOG)],
                                         env=env, capture_output=True, text=True, timeout=1800)
                 write_json(DATA / 'refresh-status.json', {'time': time.time(), 'exit': result.returncode,
                            'output': result.stdout[-8000:], 'errors': result.stderr[-8000:]})
+                tag_catalog(CATALOG, write_json)
                 subprocess.run([sys.executable, str(ROOT / 'scripts/cache-discover-images.py'), str(CATALOG), '--retry'],
                                timeout=7200, check=True)
         except Exception as error:

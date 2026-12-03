@@ -47,6 +47,18 @@ def fake(request,timeout=0):
   if os.environ.get('FAIL_FEED'):raise OSError('offline')
   if 'page=2' in url:return Response(award('existing','https://example.test/'))
   return Response(award('winner','https://winner.test/?utm_source=awwwards')+'<a href="?page=2">Next</a>')
+ if url in ('https://www.awwwards.com/sites/winner','https://www.awwwards.com/sites/existing'):
+  return Response('<ul class="list-tags"><li><strong><a href="/websites/design-agencies/" class="button button--tag">Design Agencies</a></strong></li></ul>')
+ if url=='https://thefwa.com/api/winners?per=50&page=1':
+  if os.environ.get('FAIL_FEED'):raise OSError('offline')
+  return Response(json.dumps({
+   'items':[
+    {'slug':'fwa-fresh','title':'FWA Fresh','project_url':'https://fwa-fresh.test/?ref=fwa&utm_source=thefwa','awarded_on':'2026-12-03','winner_type':'judged','images':['submissions/abc/1.webp'],'year_awards':[]},
+    {'slug':'legacy-overlap','title':'Legacy Overlap','project_url':'https://legacy-overlap.test/','awarded_on':'2026-12-01','winner_type':'golden_ticket','images':['submissions/def/1.webp'],'year_awards':[]},
+    {'slug':'ai-trailer','title':'AI Trailer','project_url':'https://youtu.be/abc123?si=xyz','awarded_on':'2026-11-30','winner_type':'legacy','images':['submissions/ghi/1.webp'],'year_awards':[]},
+   ],
+   'total':3,'page':1,'per':50,'pages':1,
+  }))
  if 'pixlpin.com/designs/site' in url:return Response(pixlpin)
  if url=='https://pixlpin.com/api/designs?category=site&cursor=page%2B2':
   return Response(pixlpin_page([tiles[0], {'slug':'scroll-result','sourceUrl':'https://scroll.test'}], 'page-3'))
@@ -73,23 +85,39 @@ class RefreshTest(unittest.TestCase):
  def test_incremental_merge_and_independent_failure(self):
   with tempfile.TemporaryDirectory() as d:
    path=Path(d)/'sites.json'
-   path.write_text(json.dumps([{'title':'Example','url':'https://example.test','image':'a','tags':[],
-    'sources':[{'name':'Awwwards','url':'https://www.awwwards.com/sites/existing','date':'2026-11-19','awards':['Honorable Mention']}]}]))
+   path.write_text(json.dumps([
+    {'title':'Example','url':'https://example.test','image':'a','tags':[],
+     'sources':[{'name':'Awwwards','url':'https://www.awwwards.com/sites/existing','date':'2026-11-19','awards':['Honorable Mention']}]},
+    {'title':'Legacy Overlap','url':'https://legacy-overlap.test/','image':'b','tags':[],
+     'sources':[{'name':'FWA','url':'https://legacy.thefwa.com/cases/legacy-overlap','date':'2026-11-01','awards':['FWA of the Day']}]},
+   ]))
    def run(fail=False):
     env=os.environ.copy()
     if fail:env['FAIL_FEED']='1'
     process=subprocess.run([sys.executable,'-c',CHILD,str(SCRIPT),str(path)],capture_output=True,text=True,env=env,check=True)
     return json.loads(process.stdout)
    first=run();self.assertEqual((first['gsapAdded'],first['gsapMerged'],first['gsapErrors']),(1,1,0));self.assertEqual((first['added'],first['bookmarkMerged']),(0,0))
+   self.assertEqual((first['fwaAdded'],first['fwaMerged'],first['fwaErrors']),(1,1,0))
    self.assertEqual((first['indexAdded'], first['indexErrors'], first['pixlpinAdded'], first['pixlpinMerged'], first['pixlpinErrors']), (1,0,2,2,0))
    self.assertEqual(first['indexMerged'], 1)
    second=run();self.assertEqual((second['gsapAdded'],second['gsapMerged'],second['gsapErrors']),(0,0,0));self.assertEqual((second['added'],second['bookmarkMerged']),(0,0))
+   self.assertEqual((second['fwaAdded'],second['fwaMerged'],second['fwaErrors']),(0,0,0))
    self.assertEqual((second['indexAdded'],second['pixlpinAdded'],second['pixlpinMerged']),(0,0,0))
-   failed=run(True);self.assertEqual(failed['gsapErrors'],1);self.assertFalse(failed['lapaFeedError']);self.assertFalse(failed['bookmarkErrors'])
+   failed=run(True);self.assertEqual(failed['gsapErrors'],1);self.assertEqual(failed['fwaErrors'],1);self.assertFalse(failed['lapaFeedError']);self.assertFalse(failed['bookmarkErrors'])
    self.assertEqual((failed['indexErrors'],failed['pixlpinErrors']),(1,0))
-   records=json.loads(path.read_text(encoding='utf8'));self.assertEqual(len(records),5)
+   records=json.loads(path.read_text(encoding='utf8'));self.assertEqual(len(records),7)
    self.assertEqual(sum(row['url']=='https://scroll.test' for row in records),1)
+   self.assertFalse(any('youtu.be' in row['url'] for row in records))
+   fwa_fresh=next(row for row in records if 'fwa-fresh.test' in row['url'])
+   self.assertEqual(fwa_fresh['url'],'https://fwa-fresh.test/')
+   overlap=next(row for row in records if 'legacy-overlap.test' in row['url'])
+   self.assertEqual(len(overlap['sources']),1)
+   self.assertEqual(overlap['sources'][0]['url'],'https://thefwa.com/w/legacy-overlap')
+   self.assertEqual(overlap['sources'][0]['date'],'2026-12-01')
+   self.assertEqual(overlap['sources'][0]['awards'],['FWA of the Day','Golden Ticket'])
    winner=next(row for row in records if 'winner.test' in row['url'])
+   self.assertEqual(winner['url'],'https://winner.test/')
+   self.assertIn('Design Agencies',winner['tags'])
    self.assertEqual([source['name'] for source in winner['sources']],['Awwwards','Pixlpin','GSAP'])
    self.assertEqual(winner['sources'][0]['date'],'2026-11-20')
    existing=next(row for row in records if 'example.test' in row['url'])

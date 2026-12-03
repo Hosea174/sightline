@@ -36,6 +36,11 @@ class CSSAwardsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'refusing a historical crawl'):
             collector.collect([], 'agent-browser', 'test-session', lambda *a, **k: None)
 
+    def test_extracts_feature_and_industry_tag_selectors(self):
+        source = MODULE_PATH.read_text(encoding='utf8')
+        self.assertIn('/website-gallery?feature=', source)
+        self.assertIn('/website-gallery?industry=', source)
+
 
 if __name__ == '__main__':
     unittest.main()

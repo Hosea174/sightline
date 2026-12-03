@@ -1,13 +1,23 @@
 use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, fs, path::Path};
 
+const TRACKING_QUERY_PARAMS: &[&str] = &[
+    "ref", "ref_src", "ref_url", "referer", "referrer", "via", "source", "src",
+    "fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid",
+    "si", "srsltid", "igshid", "_hsenc", "_hsmi", "trk",
+    "awwwards", "cssda", "fwa", "jury", "lapa", "lapaninja", "godly", "pixlpin", "gsap", "enter",
+];
+
 pub fn key(value: &str) -> Option<String> {
     let u = url::Url::parse(value).ok()?;
     if !matches!(u.scheme(), "http" | "https") { return None; }
     let host = u.host_str()?.trim_start_matches("www.").to_lowercase();
-    let mut query: Vec<_> = u.query_pairs().filter(|(k, _)| {
+    let mut query: Vec<_> = u.query_pairs().filter(|(k, v)| {
         let k = k.to_lowercase();
-        !k.starts_with("utm_") && !["ref", "fbclid", "gclid", "mc_cid", "mc_eid"].contains(&k.as_str())
+        !k.starts_with("utm_")
+            && !TRACKING_QUERY_PARAMS.contains(&k.as_str())
+            && !(v.is_empty() && (k.len() <= 1 || k == "r"))
+            && !((host == "youtube.com" || host == "youtu.be") && k == "t")
     }).map(|(k,v)| (k.into_owned(),v.into_owned())).collect();
     query.sort();
     serde_json::to_string(&(host, if u.path().trim_end_matches('/').is_empty() { "/" } else { u.path().trim_end_matches('/') }, query)).ok()
@@ -80,6 +90,18 @@ pub fn with_user_sites(catalog: &str, user_path: &Path) -> Result<String, String
     }
     serde_json::to_string(&rows).map_err(|e| e.to_string())
 }
+
+pub fn load_cached(path: &Path) -> Result<String, String> {
+    // Writers atomically replace snapshots; readers never need the update lock.
+    let data = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            include_str!("../../public/study-sites.json").to_owned(),
+        Err(error) => return Err(error.to_string()),
+    };
+    with_user_sites(&data, &path.with_file_name("discover-user-sites.json"))
+}
+
 fn write_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if fs::read(path).ok().as_deref() == Some(bytes) { return Ok(()); }
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -129,7 +151,7 @@ mod tests {
     }
     #[test]
     fn release_adds_updates_and_retires_without_losing_fresh_or_manual_sites() {
-        let old = site("http://www.existing.test/?utm_source=old", "GSAP", &[]);
+        let old = site("http://www.existing.test/?utm_source=old&awwwards=true&jury", "GSAP", &[]);
         let retired = site("https://retired.test", "GSAP", &[]);
         let fresh = site("https://fresh.test", "FWA", &[]);
         let manual = site("https://manual.test", "Manual", &[]);
@@ -144,6 +166,7 @@ mod tests {
         // Restoring an older backup must not revive a previously bundled removal.
         let again = reconcile(result.clone(), vec![retired], &previous);
         assert_eq!(again, result);
+        assert_eq!(key("https://www.youtube.com/watch?v=ic-bHSoIUaA&t=1s"), key("https://youtube.com/watch?v=ic-bHSoIUaA"));
     }
     #[test]
     fn cached_previews_and_palettes_survive_release_updates() {
@@ -155,6 +178,35 @@ mod tests {
         let result = reconcile(vec![seed], vec![old], &HashSet::new());
         assert_eq!(result[0]["image"], "local:preview.webp");
         assert_eq!(result[0]["colors"][0], "#abcdef");
+    }
+    #[test]
+    fn cached_catalog_stays_readable_during_an_update() {
+        let dir = std::env::temp_dir().join(format!("discover-read-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("discover-sites.json");
+        let old = serde_json::to_string(&vec![site("https://cached.test", "GSAP", &[])]).unwrap();
+        fs::write(&path, &old).unwrap();
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(path.with_extension("lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(load_cached(&path).unwrap(), old);
+        let next = serde_json::to_string(&vec![site("https://updated.test", "GSAP", &[])]).unwrap();
+        write_changed(&path, next.as_bytes()).unwrap();
+        assert_eq!(load_cached(&path).unwrap(), next);
+        drop(lock);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn first_launch_can_read_the_bundle_without_writing_or_taking_a_lock() {
+        let dir = std::env::temp_dir().join(format!("discover-first-read-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("discover-sites.json");
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).open(path.with_extension("lock")).unwrap();
+        lock.try_lock().unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&load_cached(&path).unwrap()).unwrap();
+        assert!(!rows.is_empty());
+        assert!(!path.exists());
+        drop(lock);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn server_catalog_is_not_merged_with_a_release_bundle() {

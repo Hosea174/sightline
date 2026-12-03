@@ -87,10 +87,7 @@ fn discover_images_dir(app: tauri::AppHandle) -> Result<String, String> {
 }
 #[tauri::command]
 fn load_discover_catalog(app: tauri::AppHandle) -> Result<Option<String>, String> {
-    let _lock = lock_discover(&app)?;
-    let path = catalog_path(&app)?;
-    let data = discover_catalog::sync_unlocked(&path)?;
-    Ok(Some(discover_catalog::with_user_sites(&data, &user_sites_path(&path))?))
+    Ok(Some(discover_catalog::load_cached(&catalog_path(&app)?)?))
 }
 #[tauri::command]
 fn load_discover_palettes(app: tauri::AppHandle) -> Result<Option<String>, String> {

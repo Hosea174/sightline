@@ -1,6 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Check, Download, FolderOpen, HardDrive, Image, Loader2, RefreshCw, RotateCcw, Unplug } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Download,
+  FolderOpen,
+  HardDrive,
+  Image,
+  Loader2,
+  Plug,
+  Puzzle,
+  RefreshCw,
+  RotateCcw,
+  Unplug,
+  Wrench,
+} from 'lucide-react';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
 
@@ -115,106 +129,181 @@ export function ExtensionSetupDialog({
         ? 'disconnected'
         : 'missing';
 
+  const extensionDescription = !extensionState
+    ? 'Checking browser connection...'
+    : extensionState === 'connected'
+      ? 'Capture screenshots, videos, and fonts from Chrome.'
+      : extensionState === 'disconnected'
+        ? 'Installed in Chrome, but the bridge is paused.'
+        : 'Load the extension in Chrome to capture pages directly.';
+
+  const toolsDescription = installingTools
+    ? 'Downloading and setting up required media tools...'
+    : toolsReady
+      ? 'FFmpeg, Python, and gallery-dl are installed.'
+      : toolsStatus
+        ? `Missing ${missingTools.join(', ')}.`
+        : 'Checking installed tools...';
+
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) onOpenChange(next); }}>
       <DialogContent className="source-dialog extension-setup-dialog">
-        <div className="dialog-title">
-          <div>
-            <DialogTitle>Setup settings</DialogTitle>
-          </div>
+        <div className="settings-header">
+          <DialogTitle>Settings</DialogTitle>
+          <DialogDescription>Manage capture tools, integrations, and your library.</DialogDescription>
         </div>
 
-        <div className="setup-row">
-          <div className="setup-row-main">
-            <div className="setup-row-title">
-              <strong>Chrome extension</strong>
-              {extensionState === 'connected' && <span className="setup-status is-ready"><Check size={12} /> Connected</span>}
-              {extensionState === 'disconnected' && <span className="setup-status">Disconnected</span>}
-              {extensionState === 'missing' && <span className="setup-status">Not added</span>}
+        <div className="settings-sections">
+          <section className="settings-section" aria-labelledby="settings-setup-heading">
+            <h3 id="settings-setup-heading" className="settings-section-label">Setup</h3>
+            <div className="settings-group">
+              <div className="settings-row">
+                <div className="settings-row-head">
+                  <div className="settings-row-info">
+                    <span className={extensionState === 'connected' ? 'settings-row-icon is-ready' : 'settings-row-icon'} aria-hidden="true">
+                      <Puzzle size={16} />
+                    </span>
+                    <div className="settings-row-copy">
+                      <div className="settings-row-title">
+                        <strong>Chrome extension</strong>
+                        {extensionState === null && <span className="setup-status">Checking...</span>}
+                        {extensionState === 'connected' && <span className="setup-status is-ready"><Check size={11} /> Connected</span>}
+                        {extensionState === 'disconnected' && <span className="setup-status is-warn">Disconnected</span>}
+                        {extensionState === 'missing' && <span className="setup-status is-warn">Not added</span>}
+                      </div>
+                      <p className="settings-row-desc">{extensionDescription}</p>
+                    </div>
+                  </div>
+                  <div className="settings-row-actions">
+                    {extensionState === 'missing' && (
+                      <Button type="button" size="sm" className="settings-action" disabled={busy} onClick={() => void run('open_extension_folder')}>
+                        <FolderOpen /> Open folder
+                      </Button>
+                    )}
+                    {extensionState === 'disconnected' && (
+                      <Button type="button" size="sm" className="settings-action" disabled={busy} onClick={() => void run('connect_browser_extension')}>
+                        <Plug /> Connect
+                      </Button>
+                    )}
+                    {extensionState === 'connected' && (
+                      <Button type="button" variant="outline" size="sm" className="settings-action is-secondary is-danger-hover" disabled={busy} onClick={() => void run('disconnect_browser_extension')}>
+                        <Unplug /> Disconnect
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                {extensionState === 'missing' && (
+                  <div className="settings-steps-panel">
+                    <ol className="setup-steps">
+                      <li>
+                        <span className="setup-step-num" aria-hidden="true">1</span>
+                        <span>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong>.</span>
+                      </li>
+                      <li>
+                        <span className="setup-step-num" aria-hidden="true">2</span>
+                        <span>Click <strong>Load unpacked</strong> and select the folder that opens.</span>
+                      </li>
+                    </ol>
+                  </div>
+                )}
+                {status && !status.bridgeReady && (
+                  <p className="setup-warn" role="alert">
+                    <AlertTriangle aria-hidden="true" />
+                    <span>Sightline's capture helper is missing. Reinstall Sightline to fix this.</span>
+                  </p>
+                )}
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-head">
+                  <div className="settings-row-info">
+                    <span className={!installingTools && toolsReady ? 'settings-row-icon is-ready' : 'settings-row-icon'} aria-hidden="true">
+                      <Wrench size={16} />
+                    </span>
+                    <div className="settings-row-copy">
+                      <div className="settings-row-title">
+                        <strong>Media tools</strong>
+                        {installingTools && <span className="setup-status"><Loader2 size={11} className="setup-spin" /> Installing</span>}
+                        {!installingTools && toolsReady && <span className="setup-status is-ready"><Check size={11} /> Ready</span>}
+                        {!installingTools && toolsStatus && !toolsReady && <span className="setup-status is-warn">Missing</span>}
+                        {!installingTools && !toolsStatus && <span className="setup-status">Checking...</span>}
+                      </div>
+                      <p className="settings-row-desc">{toolsDescription}</p>
+                    </div>
+                  </div>
+                  {!installingTools && missingTools.length > 0 && (
+                    <div className="settings-row-actions">
+                      <Button type="button" size="sm" className="settings-action" onClick={() => void onInstallMissingTools(missingTools)}>
+                        <Download /> Install
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
-            {extensionState === 'missing' && (
-              <ol className="setup-steps">
-                <li>Open <code>chrome://extensions</code> and turn on <strong>Developer mode</strong></li>
-                <li>Click <strong>Load unpacked</strong> and select the folder that opens</li>
-              </ol>
-            )}
-          </div>
-          <div className="setup-row-actions">
-            {extensionState === 'missing' && (
-              <Button type="button" size="sm" disabled={busy} onClick={() => void run('open_extension_folder')}>
-                <FolderOpen size={14} /> Open folder
-              </Button>
-            )}
-            {extensionState === 'disconnected' && (
-              <Button type="button" size="sm" disabled={busy} onClick={() => void run('connect_browser_extension')}>
-                Connect
-              </Button>
-            )}
-            {extensionState === 'connected' && (
-              <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void run('disconnect_browser_extension')}>
-                <Unplug size={14} /> Disconnect
-              </Button>
-            )}
-          </div>
-        </div>
-        {status && !status.bridgeReady && (
-          <p className="setup-warn">Sightline's capture helper is missing. Reinstall Sightline to fix this.</p>
-        )}
+          </section>
 
-        <div className="setup-row">
-          <div className="setup-row-main">
-            <div className="setup-row-title">
-              <strong>Media tools</strong>
-              {installingTools && <span className="setup-status"><Loader2 size={12} className="setup-spin" /> Installing</span>}
-              {!installingTools && toolsReady && <span className="setup-status is-ready"><Check size={12} /> Ready</span>}
-              {!installingTools && toolsStatus && !toolsReady && <span className="setup-status">Missing {missingTools.join(', ')}</span>}
+          <section className="settings-section" aria-labelledby="settings-library-heading">
+            <h3 id="settings-library-heading" className="settings-section-label">Library</h3>
+            <div className="settings-group">
+              <div className="settings-row">
+                <div className="settings-row-head">
+                  <div className="settings-row-info">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <Image size={16} />
+                    </span>
+                    <div className="settings-row-copy">
+                      <div className="settings-row-title">
+                        <strong>Instagram collections</strong>
+                      </div>
+                      <p className="settings-row-desc">Sync saved Instagram posts from your browser.</p>
+                    </div>
+                  </div>
+                  <div className="settings-row-actions">
+                    <Button type="button" variant="outline" size="sm" className="settings-action is-secondary" disabled={!libraryReady || instagramBusy} onClick={onInstagram}>
+                      Open
+                    </Button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-head">
+                  <div className="settings-row-info">
+                    <span className="settings-row-icon" aria-hidden="true">
+                      <HardDrive size={16} />
+                    </span>
+                    <div className="settings-row-copy">
+                      <div className="settings-row-title">
+                        <strong>Export &amp; restore</strong>
+                      </div>
+                      <p className="settings-row-desc">Save a zip backup of your library or restore one.</p>
+                    </div>
+                  </div>
+                  <div className="settings-row-actions">
+                    <Button type="button" variant="outline" size="sm" className="settings-action is-secondary" disabled={!libraryReady || backupBusy} onClick={onExport}>
+                      <Download /> Export
+                    </Button>
+                    <Button type="button" variant="outline" size="sm" className="settings-action is-secondary" disabled={backupBusy} onClick={onRestore}>
+                      <RotateCcw /> Restore
+                    </Button>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
-          <div className="setup-row-actions">
-            {!installingTools && missingTools.length > 0 && (
-              <Button type="button" size="sm" onClick={() => void onInstallMissingTools(missingTools)}>
-                <Download size={14} /> Install
-              </Button>
-            )}
-          </div>
-        </div>
-
-        <div className="setup-row">
-          <div className="setup-row-main">
-            <div className="setup-row-title"><strong>Instagram collections</strong></div>
-          </div>
-          <div className="setup-row-actions">
-            <Button type="button" variant="outline" size="sm" disabled={!libraryReady || instagramBusy} onClick={onInstagram}>
-              <Image size={14} /> Open
-            </Button>
-          </div>
-        </div>
-
-        <div className="setup-row">
-          <div className="setup-row-main">
-            <div className="setup-row-title"><strong>Export &amp; restore</strong></div>
-          </div>
-          <div className="setup-row-actions setup-row-actions-group">
-            <Button type="button" variant="outline" size="sm" disabled={!libraryReady || backupBusy} onClick={onExport}>
-              <HardDrive size={14} /> Export
-            </Button>
-            <Button type="button" variant="outline" size="sm" disabled={backupBusy} onClick={onRestore}>
-              <RotateCcw size={14} /> Restore
-            </Button>
-          </div>
+          </section>
         </div>
 
         {error && <p className="form-error" role="alert">{error}</p>}
+        {updateStatusMessage && <p className="setup-update-note" role="status">{updateStatusMessage}</p>}
 
         <div className="setup-footer">
-          <span className="setup-version">
-            {updateStatusMessage || (appVersion ? `Version ${appVersion}` : '')}
-          </span>
-          <div className="dialog-actions">
-            <Button type="button" variant="ghost" size="sm" disabled={checkingUpdates} onClick={() => void onCheckForUpdates()}>
-              <RefreshCw size={14} /> {checkingUpdates ? 'Checking...' : 'Check for updates'}
+          <span className="setup-version">{appVersion ? `Version ${appVersion}` : ''}</span>
+          <div className="setup-footer-actions">
+            <Button type="button" variant="ghost" size="sm" className="setup-footer-btn" disabled={checkingUpdates} onClick={() => void onCheckForUpdates()}>
+              <RefreshCw className={checkingUpdates ? 'setup-spin' : undefined} /> {checkingUpdates ? 'Checking...' : 'Check for updates'}
             </Button>
-            <Button type="button" onClick={() => onOpenChange(false)}>Done</Button>
+            <Button type="button" size="sm" className="setup-footer-btn setup-footer-done" onClick={() => onOpenChange(false)}>Done</Button>
           </div>
         </div>
       </DialogContent>

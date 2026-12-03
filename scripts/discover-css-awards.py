@@ -23,7 +23,13 @@ def run_browser(cli, session, *args, input=None):
     result = subprocess.run([cli, '--session', session, '--json', *args], input=input,
                             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or f'agent-browser exited {result.returncode}')
+        msg = ''
+        if result.stdout.strip():
+            try:
+                msg = str(json.loads(result.stdout).get('error') or '')
+            except ValueError:
+                pass
+        raise RuntimeError(msg or result.stderr.strip() or result.stdout.strip() or f'agent-browser exited {result.returncode}')
     response = json.loads(result.stdout)
     if not response.get('success'):
         raise RuntimeError(str(response.get('error') or 'agent-browser failed'))
@@ -39,7 +45,10 @@ def collect(seed, cli, session, runner=run_browser):
     if not latest or not boundary:
         raise ValueError('seed has no dated CSS Design Awards source URL; refusing a historical crawl')
 
-    runner(cli, session, 'open', BASE + '/wotd-award-winners')
+    try:
+        runner(cli, session, 'open', BASE + '/wotd-award-winners')
+    except Exception:
+        runner(cli, session, 'open', BASE + '/wotd-award-winners')
     rows, errors, reached = [], [], False
     for page in range(1, MAX_PAGES + 1):
         js = r'''(async()=>{
@@ -61,8 +70,22 @@ for(const path of paths){
   if(!m||!a?.href||!image)throw new Error('missing date, destination, or preview image');
   const date=new Date(`${m[2]} ${m[3]}, ${m[1]} UTC`).toISOString().slice(0,10);
   if(date<DATE){boundaryReached=true;break;}
-  result.push({title:d.querySelector('h2')?.textContent.trim()||'Untitled',url:a.href,image,
-    tags:[...d.querySelectorAll('a[href*="/tags/"]')].map(x=>x.textContent.trim()).filter(Boolean),
+  const cleanDest=(raw)=>{
+    const u=new URL(raw);
+    const host=u.hostname.toLowerCase().replace(/^www\./,'');
+    const drop=new Set(['ref','ref_src','ref_url','referer','referrer','via','source','src','fbclid','gclid','dclid','msclkid','yclid','mc_cid','mc_eid','si','srsltid','igshid','_hsenc','_hsmi','trk','awwwards','cssda','fwa','jury','lapa','lapaninja','godly','pixlpin','gsap','enter']);
+    const kept=[];
+    for(const [k,v] of u.searchParams.entries()){
+      const kl=k.toLowerCase();
+      if(kl.startsWith('utm_')||drop.has(kl)||(v===''&&(kl.length<=1||kl==='r'))||((host==='youtube.com'||host==='youtu.be')&&kl==='t'))continue;
+      kept.push([k,v]);
+    }
+    u.search='';
+    for(const [k,v] of kept)u.searchParams.append(k,v);
+    return u.toString();
+  };
+  result.push({title:d.querySelector('h2')?.textContent.trim()||'Untitled',url:cleanDest(a.href),image,
+    tags:[...new Set([...d.querySelectorAll('a[href*="/website-gallery?feature="],a[href*="/website-gallery?industry="],a[href*="/tags/"]')].map(x=>x.textContent.trim()).filter(Boolean))],
     sources:[{name:'CSS Design Awards',url:new URL(path,location.origin).href,date,awards:['Website of the Day']}]});
  }catch(e){errors.push({url:new URL(path,location.origin).href,error:String(e)});}
 }

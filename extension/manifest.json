@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Sightline Capture",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnj9F2rzfee1RbxDWgcgLJ5WH2t6bwCgCzpfBmN0z5G5MFVydsELAuHEBX7TIQ6V15KUosySnav7NChs12FSceS7EkoyXBLMhL94jwJHBQZJyJI34Kgunn0FZWtUEAer8vKTBPkSCh20L1iM4Fmi6gK4A417Cf+9O/EKQgVtnpSmvkpqFIZNVZg3gYppHJLrT/kB5cVVKO/nM5axWFUd+aGUVUsgaQQEPiiU/CPxA6OcFjSdyZay3NH23bmUPHKYiE1i7+iRoN+y1M3NUnv7DtV3gp1oSMIPAxw3mFxDIhtqJ9gArfMaCOHB7eCnxhGnwZ1iVW/szCmxSqyPavoEk+wIDAQAB",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Capture a website for your Sightline library.",
   "permissions": [
     "activeTab",

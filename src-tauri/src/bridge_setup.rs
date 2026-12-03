@@ -358,6 +358,10 @@ fn detect_browser_extensions(registered_ids: &[String]) -> Vec<DetectedExtension
     results
 }
 
+fn is_extension_installed(detected: &[DetectedExtension]) -> bool {
+    detected.iter().any(|d| d.id == EXTENSION_ID || d.registered)
+}
+
 fn build_status(app: Option<&tauri::AppHandle>) -> Result<ExtensionSetupStatus, String> {
     let ext_dir = match app {
         Some(handle) => sync_bundled_extension(handle).unwrap_or(managed_extension_dir()?),
@@ -368,7 +372,7 @@ fn build_status(app: Option<&tauri::AppHandle>) -> Result<ExtensionSetupStatus, 
     let bridge = find_bridge_exe();
     let detected = detect_browser_extensions(&registered_ids);
     let connected = bridge.is_some() && manifest_path.is_file() && !registered_ids.is_empty();
-    let installed = detected.iter().any(|d| d.registered);
+    let installed = is_extension_installed(&detected);
     Ok(ExtensionSetupStatus {
         connected,
         installed,
@@ -492,5 +496,21 @@ mod tests {
         assert_eq!(found[0].id, id);
         assert_eq!(found[0].browser, "Brave");
         assert!(!found[0].registered);
+    }
+
+    #[test]
+    fn recognizes_pinned_or_registered_extension_as_installed() {
+        let make = |id: &str, registered: bool| DetectedExtension {
+            id: id.to_string(),
+            browser: "Chrome".to_string(),
+            profile: "Default".to_string(),
+            path: "C:\\Users\\demo\\AppData\\Local\\Sightline\\extension".to_string(),
+            registered,
+        };
+
+        assert!(!is_extension_installed(&[]));
+        assert!(!is_extension_installed(&[make("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", false)]));
+        assert!(is_extension_installed(&[make(EXTENSION_ID, false)]));
+        assert!(is_extension_installed(&[make("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true)]));
     }
 }

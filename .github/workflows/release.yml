@@ -45,9 +45,16 @@ jobs:
           releaseBody: |
             ## Sightline v__VERSION__
 
+            ### What's new
+            - Keep cached Discover listings available during background updates.
+            - Improve source refreshes, catalog coverage, and website URL cleanup.
+            - Automatically tag new shared websites by industry on the server.
+            - Show update download progress and retry interrupted downloads.
+            - Refine Settings and browser extension detection.
+
             ### Install on Windows
             1. Download **`Sightline___VERSION___x64-setup.exe`** below and run it.
             2. If Windows SmartScreen appears, click **More info** -> **Run anyway** (expected for unsigned side-project builds).
-            3. Inside Sightline, click the settings icon in the top bar and follow **Setup settings** to add the Chrome extension. It ships inside the app and updates with it.
+            3. Inside Sightline, click the settings icon in the top bar and open **Settings** to add the Chrome extension. It ships inside the app and updates with it.
           releaseDraft: false
           prerelease: false
